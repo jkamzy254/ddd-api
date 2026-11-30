@@ -200,7 +200,6 @@ def build_report(row):
     out = [
         '[%s Report]' % (row.get('SessionName') or 'CT'),
         'Date: %s' % (day.strftime('%A, %d/%m/%y') if day else ''),
-        'Title: %s' % ((row.get('Topic') or '').strip() or '-'),
         '',
         '🌟Summary',
         '╰➤Total Attendance: %s' % _attendance(_tally(reg), _tally(unreg)),

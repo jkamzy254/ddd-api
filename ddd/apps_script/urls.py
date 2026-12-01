@@ -12,6 +12,7 @@ from .views import mlt as mlt
 from .views import ev_dept_admin as ev
 from .views import church_regrouping as cr
 from .views import ct_class_report as ccr
+from .views import ct_weekly_tracker as cwt
 from django.views.generic.base import TemplateView
 
 from django.urls import path
@@ -76,6 +77,24 @@ urlpatterns = [
     path('ctClassNote/',           ccr.CTClassNoteViewSet.as_view()),
     path('ctClassReport/',         ccr.CTClassReportViewSet.as_view()),
     path('ctReportReminders/',     ccr.CTReportRemindersViewSet.as_view()),   # needs X-Sync-Key (night jobs by hand)
+    # Weekly tracker (sql/40): Attendance > Weekly checklist, Tracker, Calendar
+    path('ctTrackerSession/',           cwt.CTTrackerSessionViewSet.as_view()),
+    path('ctTrackerMilestones/',        cwt.CTTrackerMilestonesViewSet.as_view()),
+    path('ctTrackerRoster/',            cwt.CTTrackerRosterViewSet.as_view()),
+    path('ctTrackerMarks/',             cwt.CTTrackerMarksViewSet.as_view()),
+    path('ctTrackerMarkSave/',          cwt.CTTrackerMarkSaveViewSet.as_view()),
+    path('ctTrackerCheckpointSave/',    cwt.CTTrackerCheckpointSaveViewSet.as_view()),
+    path('ctTrackerRunningSessions/',   cwt.CTTrackerRunningSessionsViewSet.as_view()),
+    path('ctTrackerRunningLists/',      cwt.CTTrackerRunningListsViewSet.as_view()),
+    path('ctTrackerMeetingSummary/',    cwt.CTTrackerMeetingSummaryViewSet.as_view()),
+    path('ctTrackerAttendanceSummary/', cwt.CTTrackerAttendanceSummaryViewSet.as_view()),
+    path('ctTrackerSeasons/',           cwt.CTTrackerSeasonsViewSet.as_view()),
+    path('ctTrackerStandard/',          cwt.CTTrackerStandardViewSet.as_view()),
+    path('ctTrackerSessionExtras/',     cwt.CTTrackerSessionExtrasViewSet.as_view()),
+    path('ctTrackerStandardSave/',      cwt.CTTrackerStandardSaveViewSet.as_view()),
+    path('ctTrackerCalendar/',          cwt.CTTrackerCalendarViewSet.as_view()),
+    path('ctTrackerCalendarSave/',      cwt.CTTrackerCalendarSaveViewSet.as_view()),
+    path('ctTrackerCopySeason/',        cwt.CTTrackerCopySeasonViewSet.as_view()),
  
 	#HSP
 	path('eduGetMember/', ep.GetMemberViewSet.as_view()),

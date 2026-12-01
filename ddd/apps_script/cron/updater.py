@@ -2,7 +2,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from pytz import timezone
 
-from .job import ct_add_classes, ct_transfer_run_due, ct_close_finished, ev_season_history_add, hsp_loyalty_refresh
+from .job import (ct_add_classes, ct_transfer_run_due, ct_close_finished, ev_season_history_add,
+                  hsp_loyalty_refresh, ct_report_reminders, ct_report_autosend)
 
 
 def start():
@@ -66,6 +67,31 @@ def start():
         misfire_grace_time=3600,
     )
 
+    # 10 pm: today's classes whose report nobody has posted. Their GSN and Main
+    # JDSN, and each JDSN with unmarked students, get a Telegram reminder with a
+    # link to the class (sql/38). Each class is claimed once, so every worker's
+    # scheduler can run this. A short grace: a reminder at 2 am helps nobody.
+    scheduler.add_job(
+        ct_report_reminders,
+        CronTrigger(hour=22, minute=0, timezone=local_tz),
+        id='ct_report_reminders',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=1800,
+    )
+
+    # 11:30 pm: what is still not posted goes to every SMN (TID 11, PID 200) as it
+    # stands, marked as sent automatically. Not past midnight: "today" would move on.
+    scheduler.add_job(
+        ct_report_autosend,
+        CronTrigger(hour=23, minute=30, timezone=local_tz),
+        id='ct_report_autosend',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=1200,
+    )
 
     scheduler.start()
 

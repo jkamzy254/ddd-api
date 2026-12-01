@@ -23,6 +23,7 @@ Route in urls.py:
     path('ctTrackerSessionExtras/',     cwt.CTTrackerSessionExtrasViewSet.as_view()),
     path('ctTrackerStandardSave/',      cwt.CTTrackerStandardSaveViewSet.as_view()),
     path('ctTrackerCalendar/',          cwt.CTTrackerCalendarViewSet.as_view()),
+    path('ctTrackerCalendarSessions/',  cwt.CTTrackerCalendarSessionsViewSet.as_view()),
     path('ctTrackerCalendarSave/',      cwt.CTTrackerCalendarSaveViewSet.as_view()),
     path('ctTrackerCopySeason/',        cwt.CTTrackerCopySeasonViewSet.as_view()),
 """
@@ -127,6 +128,8 @@ CTTrackerSeasonsViewSet       = _reader('spCTTrackerSeasons',       ['UID'])
 CTTrackerStandardViewSet      = _reader('spCTTrackerStandard',      ['UID', 'SsnGrpID'], ints={'SsnGrpID'})
 CTTrackerSessionExtrasViewSet = _reader('spCTTrackerSessionExtras', ['UID', 'SsnGrpID'], ints={'SsnGrpID'})
 CTTrackerCalendarViewSet      = _reader('spCTTrackerCalendar',      ['UID', 'SsnGrpID'], ints={'SsnGrpID'})
+# The Calendar's session list: running sessions and their weeks only (sql/41), lighter than RunningSessions.
+CTTrackerCalendarSessionsViewSet = _reader('spCTTrackerCalendarSessions', ['UID'])
 
 CTTrackerStandardSaveViewSet = _writer(
     'spCTTrackerStandardSave',

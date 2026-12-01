@@ -93,6 +93,7 @@ urlpatterns = [
     path('ctTrackerSessionExtras/',     cwt.CTTrackerSessionExtrasViewSet.as_view()),
     path('ctTrackerStandardSave/',      cwt.CTTrackerStandardSaveViewSet.as_view()),
     path('ctTrackerCalendar/',          cwt.CTTrackerCalendarViewSet.as_view()),
+    path('ctTrackerCalendarSessions/',  cwt.CTTrackerCalendarSessionsViewSet.as_view()),
     path('ctTrackerCalendarSave/',      cwt.CTTrackerCalendarSaveViewSet.as_view()),
     path('ctTrackerCopySeason/',        cwt.CTTrackerCopySeasonViewSet.as_view()),
  

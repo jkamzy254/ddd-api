@@ -779,6 +779,25 @@ class EduGetFallenBBsViewSet(APIView):
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+# --- Transfer seasons ---------------------------------------------------------------
+
+class EduGetTransferSeasonsViewSet(APIView):
+    """
+    spBBGetTransferSeasons: every season that has not closed yet, across all groups —
+    the destination list on the Transfer page's centre transfer.
+    """
+
+    def get(self, request):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBGetTransferSeasons")
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 # --- urls.py ------------------------------------------------------------------------
 #
 #   path('eduBBTEndLicense/',      EduEndBBTLicenseViewSet.as_view()),

@@ -17,7 +17,10 @@ lets a bot delete its message only in the first 48 hours.
 Worker config vars (heroku config:set ...):
     APPS_SCRIPT_API_URL   the Django base the routes hang off, e.g. https://<server>/api/
                            (the same base Apps Script uses: its API_URL script property)
-    APPS_SCRIPT_SYNC_KEY  
+    APPS_SCRIPT_SYNC_KEY  the same value as APPS_SCRIPT_SYNC_KEY on the Django server
+  (The older names CHURCH_REGRP_API_URL / CHURCH_REGRP_SYNC_KEY are still read
+  when these are not set.)
+
 Copy this file next to the bot and register the handler (python-telegram-bot v20+):
 
     from telegram.ext import CallbackQueryHandler
@@ -40,25 +43,44 @@ _deleting = set()   # (chat_id, message_id) already waiting to be deleted
 _tasks = set()      # keeps the delete tasks alive until they finish
 
 
+def _env(*names):
+    # The first that is set. Spaces or quotes around a pasted config var are ignored
+    # (Django ignores them too).
+    for name in names:
+        value = os.environ.get(name, '').strip().strip('"' + "'").strip()
+        if value:
+            return value
+    return ''
+
+
 def _api(path, body):
-    base = os.environ.get('APPS_SCRIPT_API_URL', '').rstrip('/') + '/'
+    base = _env('APPS_SCRIPT_API_URL', 'CHURCH_REGRP_API_URL').rstrip('/') + '/'
     req = urllib.request.Request(
         base + path,
         data=json.dumps(body).encode('utf-8'),
         headers={'Content-Type': 'application/json',
-                 'X-Sync-Key': os.environ.get('APPS_SCRIPT_SYNC_KEY', '')})
+                 'Accept': 'application/json',
+                 'User-Agent': 'ChurchRegrpBot/1.0',       # some proxies refuse Python-urllib
+                 'ngrok-skip-browser-warning': 'true',      # as Apps Script sends, for an ngrok tunnel
+                 'X-Sync-Key': _env('APPS_SCRIPT_SYNC_KEY', 'CHURCH_REGRP_SYNC_KEY')})
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
             return json.loads(res.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
         # Django answers refusals and failures with a 403/500 status and {"error": ...};
         # pass that on instead of treating it as "could not reach".
-        if e.code == 403:
-            return {'error': 'The server refused the bot (sync key mismatch).'}
+        raw = e.read().decode('utf-8', 'replace')
         try:
-            res = json.loads(e.read().decode('utf-8'))
+            res = json.loads(raw)
         except ValueError:
             res = None
+        print('Church Regrouping - HTTP %s from %s: %s' % (e.code, base + path, raw[:300]))
+        if e.code == 403:
+            if isinstance(res, dict) and res.get('error') == 'Forbidden':
+                # Django's own refusal; 'reason' says which side is wrong.
+                return {'error': 'Sync key refused: ' + (res.get('reason') or 'it does not match the Django server.')}
+            return {'error': 'HTTP 403, not from Church Regrouping: a proxy or firewall in front of the '
+                             'server refused the bot. See the worker log.'}
         if isinstance(res, dict) and res.get('error'):
             return res
         return {'error': 'Church Regrouping could not handle this (HTTP %s). Please use the link.' % e.code}

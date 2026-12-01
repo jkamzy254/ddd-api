@@ -44,6 +44,8 @@ Settings (settings.py or the environment):
     CHURCH_REGRP_BOT_TOKEN  the Telegram bot's token (falls back to CODEY_BOT_TOKEN); without one nothing is sent
     CHURCH_REGRP_DELETE_AFTER  seconds before the bot deletes a fully answered message (default 120; 0 keeps it)
     APPS_SCRIPT_APP_URL    the web app's /exec link, for the digest's button
+  Each is read from settings.py, else the environment (.env). The older names
+  CHURCH_REGRP_SYNC_KEY / CHURCH_REGRP_APP_URL are still read when these are not set.
                             (messages from a save use the link Apps Script sends)
 
 If the login view you already have is routed somewhere else, either route
@@ -1383,10 +1385,41 @@ class ChurchRegrpSetGroupCategoryViewSet(APIView):
 import hmac
 
 
+_QUOTES = '"' + "'"
+
+
+def _setting(*names):
+    """The first of these that is set: settings.py, else the environment (.env)."""
+    for name in names:
+        value = getattr(settings, name, None) or os.environ.get(name)
+        if value:
+            return value
+    return None
+
+
+def _sync_key():
+    # Spaces or quotes around the value (easy to paste into a .env or config var) are ignored.
+    key = _setting('APPS_SCRIPT_SYNC_KEY', 'CHURCH_REGRP_SYNC_KEY') or ''
+    return str(key).strip().strip(_QUOTES).strip()
+
+
 def sync_key_ok(request):
-    expected = getattr(settings, 'APPS_SCRIPT_SYNC_KEY', None)
-    given = request.headers.get('X-Sync-Key') or ''
-    return bool(expected) and hmac.compare_digest(str(expected), str(given))
+    expected = _sync_key()
+    given = str(request.headers.get('X-Sync-Key') or '').strip().strip(_QUOTES).strip()
+    return bool(expected) and hmac.compare_digest(expected, given)
+
+
+def sync_key_refusal(request):
+    """None when the key is right; else the 403 to send, saying which side is wrong."""
+    if sync_key_ok(request):
+        return None
+    if not _sync_key():
+        why = 'APPS_SCRIPT_SYNC_KEY is not set on the Django server.'
+    elif not request.headers.get('X-Sync-Key'):
+        why = 'The request has no X-Sync-Key header.'
+    else:
+        why = 'The X-Sync-Key does not match APPS_SCRIPT_SYNC_KEY on the Django server.'
+    return Response({'error': 'Forbidden', 'reason': why}, status=status.HTTP_403_FORBIDDEN)
 
 
 class ChurchRegrpMemberSheetViewSet(APIView):
@@ -1428,7 +1461,7 @@ class ChurchRegrpMemberSheetViewSet(APIView):
 #  https://api.telegram.org/bot<token>/sendMessage).
 #
 # The button opens the app's Changes page:
-#     settings.py (or the environment):  CHURCH_REGRP_APP_URL = 'https://script.google.com/macros/s/<id>/exec'
+#     settings.py (or the environment):  APPS_SCRIPT_APP_URL = 'https://script.google.com/macros/s/<id>/exec'
 #
 # A leader with no active TelegramID row comes back with 'telegram': None —
 # nothing to send; their transfers stay unmarked and are listed again next time.
@@ -1439,7 +1472,7 @@ class ChurchRegrpMemberSheetViewSet(APIView):
 
 
 def _app_url(page='Requests'):
-    base = getattr(settings, 'CHURCH_REGRP_APP_URL', None) or os.environ.get('CHURCH_REGRP_APP_URL') or ''
+    base = _setting('APPS_SCRIPT_APP_URL', 'CHURCH_REGRP_APP_URL') or ''
     if not base.startswith('https://'):
         return None
     return base + ('&' if '?' in base else '?') + 'page=' + page
@@ -1532,8 +1565,9 @@ class ChurchRegrpTransferDigestViewSet(APIView):
 
 class ChurchRegrpTelegramAnswerViewSet(APIView):
     def post(self, request):
-        if not sync_key_ok(request):
-            return Response({'error': 'Forbidden'}, status=status.HTTP_403_FORBIDDEN)
+        refusal = sync_key_refusal(request)
+        if refusal:
+            return refusal
 
         data = request.data
         tel = str(data.get('TelegramUserID') or '').strip()

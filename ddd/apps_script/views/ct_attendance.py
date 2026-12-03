@@ -867,8 +867,9 @@ imported here, so urls.py routes them from this module like every view above:
     path('ctTelegramAnswer/',   CTTelegramAnswerViewSet.as_view()),    # the bot worker, X-Sync-Key
     path('ctReportReminders/',  CTReportRemindersViewSet.as_view()),   # by hand, X-Sync-Key
 
-The scheduler's jobs, ct_report_reminders (10 pm) and ct_report_autosend (11:30 pm),
-are imported here too.
+The scheduler's job, ct_report_reminders (10 pm: the report to the GSN and Main JDSN), is
+imported here too; ct_report_autosend (the old 11:30 pm send to the SMN) is no longer
+scheduled.
 """
 
 from .ct_class_report import (  # noqa: E402,F401

@@ -1,5 +1,5 @@
 """
-CT Attendance — class notes, the class report, posting it, and the 10 pm reminder (sql/38).
+CT Attendance — class notes, the class report, posting it, and the 10 pm report to the team (sql/38).
 
 Put this file next to ct_attendance.py, which imports the views from it, and route
 them in urls.py with the others (the lines are also in ct_attendance.py):
@@ -21,26 +21,27 @@ them in urls.py with the others (the lines are also in ct_attendance.py):
     POST ctClassReport/  { Action: 'SetLongTerm', ActorUID, CTID, LongTerm }
                          the session's long-term threshold (2-30 classes missed in a row)
     POST ctTelegramAnswer/   from the bot worker: a button press or a command
-    GET/POST ctReportReminders/   the 10 pm reminder or the 11:30 pm auto-send, by hand (see the view)
+    GET/POST ctReportReminders/   the 10 pm report to the team, by hand (see the view)
 
-The 10 pm reminder and the 11:30 pm auto-send to the SMNs: add both jobs to the
-scheduler (sql/06's updater.py):
+At 10 pm today's classes not yet posted go to their session's GSN and Main JDSN: the
+report itself, with a link to the class in case something needs changing. They send it
+on to the SMN themselves; nothing goes to the SMN automatically any more. The job, in
+the scheduler (cron/updater.py):
 
-    from apps_script.<this app>.ct_class_report import ct_report_reminders, ct_report_autosend
     scheduler.add_job(ct_report_reminders, CronTrigger(hour=22, timezone=local_tz),
                       id='ct_report_reminders', replace_existing=True, max_instances=1,
                       coalesce=True, misfire_grace_time=1800)
-    scheduler.add_job(ct_report_autosend, CronTrigger(hour=23, minute=30, timezone=local_tz),
-                      id='ct_report_autosend', replace_existing=True, max_instances=1,
-                      coalesce=True, misfire_grace_time=1200)
+
+send_unposted_to_smn (the old 11:30 pm send to the SMNs) is kept for a send by hand
+(ctReportReminders/ with Job 'autosend') but is no longer scheduled.
 
 Settings (settings.py or the environment), as the server names them:
-    CENTRI_BOT_TOKEN          the bot that sends the reports and reminders
+    CENTRI_BOT_TOKEN          the bot that sends the reports
     APPS_SCRIPT_SYNC_KEY      the shared secret the bot worker sends as X-Sync-Key
                               (the worker's CT_ATTENDANCE_SYNC_KEY must hold the same value)
-    CT_ATTENDANCE_APP_URL     the web app's /exec address, for the reminders' link button
+    CT_ATTENDANCE_APP_URL     the web app's /exec address, for the 10 pm report's link button
                               (https://script.google.com/macros/s/<id>/exec); without it the
-                              reminders go out with no link
+                              report goes out with no link
 
 In Telegram
 -----------
@@ -344,12 +345,13 @@ def _group_moved(old_id, new_id):
                        [int(new_id), int(old_id)])
 
 
-def send_report(chat_id, row, private=True, heading=None):
+def send_report(chat_id, row, private=True, heading=None, links=None):
     """Sends the report to chat_id, in as many messages as it takes; the buttons go
-       on the last. heading: a line above it (the 11:30 pm auto-send's warning).
+       on the last. heading: lines above it (the 10 pm report's note to the team).
+       links: extra button rows, e.g. the 10 pm report's link to the class.
        Returns (sent, total, Telegram's reason for the last failure)."""
     chunks = split_text((heading + '\n\n' if heading else '') + build_report(row))
-    kb = keyboard(row, private)
+    kb = (links or []) + keyboard(row, private)
     sent, error = 0, None
     for n, text in enumerate(chunks, 1):
         body = {'chat_id': str(chat_id), 'text': text, 'disable_web_page_preview': True}
@@ -592,42 +594,29 @@ def post_report(actor, row, source='Web'):
     return {'Ok': 1, 'Res': 'Posted to %s.%s' % (_names(reached), (' Not reached: %s.' % '; '.join(missed)) if missed else '')}
 
 
-# --- the 10 pm reminder ---------------------------------------------------------------------
+# --- 10 pm: the report to the session's GSN and Main JDSN ---------------------------------
 
-def reminder_message(p):
-    """The reminder for one person: the class, what is missing, and a link to it."""
-    day = _date(p.get('CTDate'))
-    title = (p.get('Topic') or '').strip()
-    head = '%s · %s%s' % (p.get('Session') or 'CT', day.strftime('%A %d/%m') if day else '', ' · ' + title if title else '')
+def team_heading(p):
+    """The lines above the 10 pm report: what it is, what is missing, what to do next."""
     unmarked = p.get('Unmarked') or 0
-
-    if p.get('IsLead'):
-        lines = ['⏰ Class report not posted yet', head, '',
-                 ('%d student%s on the roll %s no mark yet.' % (unmarked, '' if unmarked == 1 else 's',
-                                                                 'has' if unmarked == 1 else 'have'))
-                 if unmarked else 'Every student on the roll is marked.',
-                 'Please complete the attendance and post the class report '
-                 '(Class Summary → the class → Class report → Post report).',
-                 'At 11:30 pm it goes to the SMN as it stands, marked as not posted.']
-        url = _app_url(page='ClassSummary', day=p['CTDayID'])
-    else:
-        lines = ['⏰ Attendance reminder', head, '',
-                 '%d of your students %s no mark yet. Please complete their attendance.'
-                 % (unmarked, 'has' if unmarked == 1 else 'have')]
-        url = _app_url(page='Attendance')
-
-    body = {'chat_id': str(p['TelID']), 'text': '\n'.join(lines)}
-    if url:
-        body['reply_markup'] = {'inline_keyboard': [[{'text': '🔗 Open CT Attendance', 'url': url}]]}
-    return body
+    lines = ["🕙 Today's class report, as it stands at 10 pm."]
+    if unmarked:
+        lines.append('⚠️ %d student%s on the roll %s no mark yet.'
+                     % (unmarked, '' if unmarked == 1 else 's', 'has' if unmarked == 1 else 'have'))
+    lines.append('Check it, then send it to the SMN. To change anything, open the class with the link below.')
+    return '\n'.join(lines)
 
 
 def send_report_reminders(run=True, for_date=None):
-    """Reminds about today's classes whose report is not posted (spCTReportRemindersDue).
-       run=False: only lists who would be reminded. Each class is claimed by the first
-       caller, so the four web workers' schedulers remind once.
+    """Today's classes whose report is not posted (spCTReportRemindersDue) go to their
+       session's GSN and Main JDSN: the report itself, headed team_heading, with a link to
+       the class. JDSNs get nothing (the procedure still lists them; they are skipped), and
+       nothing goes to the SMN: the team sends it on. Each class is claimed by the first
+       caller, so the four web workers' schedulers send once.
+       run=False: only lists who would get it.
        Returns {Classes, Sent, Total, NoTelegram} (run) or the rows (preview)."""
     rows = call_proc("EXEC spCTReportRemindersDue @Run = %s, @ForDate = %s", [1 if run else 0, for_date or None])
+    rows = [p for p in rows if p.get('IsLead')]
     if not run:
         return rows
 
@@ -637,6 +626,8 @@ def send_report_reminders(run=True, for_date=None):
 
     out = {'Classes': len(by_day), 'Sent': 0, 'Total': 0, 'NoTelegram': 0}
     for day_id, people in by_day.items():
+        url = _app_url(page='ClassSummary', day=day_id)
+        links = [[{'text': '🔗 Open the class to edit', 'url': url}]] if url else None
         sent, notes = 0, []
         for p in people:
             who = p.get('Name') or p['UID']
@@ -644,20 +635,26 @@ def send_report_reminders(run=True, for_date=None):
                 out['NoTelegram'] += 1
                 notes.append(who + ': no Telegram')
                 continue
-            ok, info, _ = _telegram('sendMessage', reminder_message(p))
+            # Read as them: their buttons then work for them.
+            row = report_row(p['UID'], day_id)
+            if not row.get('Ok'):
+                notes.append('%s: %s' % (who, row.get('Res')))
+                continue
+            got, total, error = send_report(p['TelID'], row, heading=team_heading(p), links=links)
+            ok = got == total
             sent += 1 if ok else 0
-            notes.append(who + ('' if ok else ': ' + _person_problem(info)))
+            notes.append(who + ('' if ok else ': ' + _person_problem(error)))
         out['Sent'] += sent
         out['Total'] += len(people)
         try:
             call_proc("EXEC spCTReportReminderDone @CTDayID = %s, @Sent = %s, @Total = %s, @Detail = %s",
                       [day_id, sent, len(people), '; '.join(notes)[:1000]])
         except Exception as e:
-            print('CT Attendance - reminder log failed:', e)
+            print('CT Attendance - 10 pm report log failed:', e)
     return out
 
 
-# --- 11:30 pm: what is still not posted goes to the SMNs ----------------------------------
+# --- by hand only: what is not posted goes to the SMNs (no longer scheduled) --------------
 
 AUTO_HEADING = '⚠️ Sent automatically at 11:30 pm: the team has not posted this report.'
 
@@ -707,7 +704,7 @@ def send_unposted_to_smn(run=True, for_date=None):
 
 
 def ct_report_autosend():
-    """The scheduler's job (sql/06's updater.py): 23:30 Australia/Melbourne."""
+    """The old 23:30 job. No longer scheduled: the team sends the report to the SMN."""
     close_old_connections()
     try:
         print('ct_report_autosend:', send_unposted_to_smn(run=True))
@@ -716,7 +713,8 @@ def ct_report_autosend():
 
 
 def ct_report_reminders():
-    """The scheduler's job (sql/06's updater.py): 22:00 Australia/Melbourne."""
+    """The scheduler's job (cron/updater.py): 22:00 Australia/Melbourne. Sends today's
+       unposted reports to their GSN and Main JDSN (send_report_reminders)."""
     close_old_connections()
     try:
         print('ct_report_reminders:', send_report_reminders(run=True))
@@ -886,12 +884,13 @@ class CTTelegramAnswerViewSet(APIView):
 class CTReportRemindersViewSet(APIView):
     """
     The night jobs by hand, for a test (X-Sync-Key). Job 'remind' (default) is the 10 pm
-    reminder; 'autosend' the 11:30 pm send of unposted reports to the SMNs.
+    report to the GSN and Main JDSN; 'autosend' sends unposted reports to the SMNs (no
+    longer scheduled; by hand only).
         GET  ctReportReminders/   ?Job=autosend&Date=2026-11-28   what it would do (claims nothing)
         POST ctReportReminders/   { "Job": ..., "Date": ... }      do it now:
                                                                     { Classes, Sent, Total, NoTelegram }
-    The scheduler calls ct_report_reminders() and ct_report_autosend() directly. Each class
-    is handled once per job, whichever runs first.
+    The scheduler calls ct_report_reminders() directly. Each class is handled once per job,
+    whichever runs first.
     """
 
     @staticmethod

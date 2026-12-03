@@ -152,28 +152,14 @@ def hsp_loyalty_refresh():
 
 def ct_report_reminders():
     """
-    22:00 Melbourne: today's classes whose report nobody has posted. Their GSN
-    and Main JDSN, and each JDSN with students still unmarked, get a Telegram
-    reminder with a link to the class.
+    22:00 Melbourne: today's classes whose report nobody has posted go to
+    their GSN and Main JDSN on Telegram: the report, with a link to the class
+    to edit it. They send it on to the SMN themselves.
 
     Safe under several workers: each class is claimed by one INSERT
-    (CTReportReminderTable), so it is reminded about once. Prints
+    (CTReportReminderTable), so it is sent once. Prints
     Classes / Sent / Total / NoTelegram.
     """
     from ..views.ct_class_report import ct_report_reminders as run
-    run()
-
-
-def ct_report_autosend():
-    """
-    23:30 Melbourne: today's classes still not posted go to every SMN
-    (TID 11, PID 200) as they stand, headed "sent automatically: the team has
-    not posted this report". Logged as Target 'Auto', which is not a post, so
-    the class still reads "Report not posted" for its team.
-
-    Safe under several workers: each class is claimed once
-    (CTReportAutoSendTable).
-    """
-    from ..views.ct_class_report import ct_report_autosend as run
     run()
 

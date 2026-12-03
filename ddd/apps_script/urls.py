@@ -14,6 +14,8 @@ from .views import church_regrouping as cr
 from .views import ct_class_report as ccr
 from .views import ct_weekly_tracker as cwt
 from .views import ct_group_transfer as cgt
+from .views import ct_session_calendar as csc
+from .views import ct_exams as cex
 from django.views.generic.base import TemplateView
 
 from django.urls import path
@@ -100,6 +102,11 @@ urlpatterns = [
     path('ctGroupTransfer/',            cgt.CTGroupTransferViewSet.as_view()),
     path('ctGroupTransferSave/',        cgt.CTGroupTransferSaveViewSet.as_view()),
     path('ctGroupTransferApply/',       cgt.CTGroupTransferApplyViewSet.as_view()),
+    path('ctSessionCalendar/',          csc.CTSessionCalendarViewSet.as_view()),
+    path('ctSessionCalendarSave/',      csc.CTSessionCalendarSaveViewSet.as_view()),
+    path('ctExams/',                    cex.CTExamsViewSet.as_view()),
+    path('ctExamSave/',                 cex.CTExamSaveViewSet.as_view()),
+    path('ctExamLevelSave/',            cex.CTExamLevelSaveViewSet.as_view()),
  
 	#HSP
 	path('eduGetMember/', ep.GetMemberViewSet.as_view()),

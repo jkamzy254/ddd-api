@@ -634,10 +634,11 @@ def memberfmp(timerange,g,sid,ss,ct,access,wn): # FMP FUNCTIONS
                   WHEN Task = 'OEV' AND Title = 'TJN' THEN 2
                   WHEN Task = 'IEV' AND Title = 'TJN' THEN 3
                   WHEN Task = 'EDU' AND Title = 'TJN' THEN 4
-                  WHEN Task = 'SV' AND Title = 'TJN' THEN 5
-                  WHEN Task = 'CULT' AND Title = 'TJN' THEN 6
-                  WHEN Title = 'GGN' THEN 7
-                  ELSE 8
+                  WHEN Task = 'MT' AND Title = 'TJN' THEN 5
+                  WHEN Task = 'SV' AND Title = 'TJN' THEN 6
+                  WHEN Task = 'CULT' AND Title = 'TJN' THEN 7
+                  WHEN Title = 'GGN' THEN 8
+                  ELSE 9
                   END, MemberCode"""
     
     totalQ  = f"SELECT SUM(F)F, SUM(M)M, SUM(PP)PP, SUM(P)P, SUM(FE)FE FROM CodeyFMPPP({sid}, {s}, {e}) WHERE Grp IN {groups}"
@@ -798,9 +799,10 @@ def taskfmp(task,timerange,d,sid,ss,ct,access,wn): # FMP FUNCTIONS
                   'oev' : [' OEV TJN', " AND Task = 'OEV'"],
                   'iev' : [' IEV TJN', " AND Task = 'IEV'"],
                   'edu' : [' EDU TJN', " AND Task = 'EDU'"],
+                  'mt'  : [' MT TJN' , " AND Task = 'MT'"],
                   'sv'  : [' SV TJN' , " AND Task = 'SV'"],
                   'cul' : [' CUL TJN', " AND Task = 'CULT'"],
-                  'cult' : [' CULT TJN', " AND Task = 'CULT'"]}
+                  'cult': [' CULT TJN', " AND Task = 'CULT'"]}
     tasktitle = taskvalues[task][0]
     taskquery = taskvalues[task][1]
     

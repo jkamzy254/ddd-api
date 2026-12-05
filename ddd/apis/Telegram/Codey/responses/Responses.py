@@ -434,7 +434,7 @@ def bot_responses(id, tname, input_text):
     # Dept and above functions
     if original_access != 'GGN' and access in ['%','MW[0-9]%','MW[0-9]%','MW','24','D[0-9]%','D1','D2','D3','D4','D5','D6','D7','D8','D9','D10','D11','D12','D13','D14','D15','D16','D17','D18','D19','D20','¹D[0-9]%','²D[0-9]%','¹D1','¹D2','¹D3','¹D4','¹D5','¹D6','¹D7','¹D8','¹D9','²D1','²D2','²D3','²D4','²D5','²D6','²D7','²D8','²D9','SFT','Geelong','Dept','M&W Dept','InnerSFT','MelbSFT','Senior','NF','¹','²','All','EDU','IT']:
 
-        for task in ['church','youth','dept','tgw','member','gyjn','oev','iev','edu','sv','cul','cult']:
+        for task in ['church','youth','dept','tgw','member','gyjn','oev','iev','edu','sv','mt','cul','cult']:
             if command.startswith(task):
                 timerange = command[len(task):]
                 if timerange in ['today','yesterday','week','lastweek','season','lastseason'] or timerange.startswith('week'):
@@ -442,11 +442,11 @@ def bot_responses(id, tname, input_text):
                     if task in ['youth','dept','tgw','member']:
                         print(f"\nCalling deptfmp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.deptfmp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
-                    if task in ['gyjn','oev','iev','edu','sv','cul','cult']:
+                    if task in ['gyjn','oev','iev','edu','sv','mt','cul','cult']:
                         print(f"\nCalling taskfmp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.taskfmp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
 
-        for task in ['church','youth','mw','dept','tgw','member','gyjn','oev','iev','edu','sv','cul','cult']:
+        for task in ['church','youth','mw','dept','tgw','member','gyjn','oev','iev','edu','sv','mt','cul','cult']:
             if command.startswith(f'pp{task}'):
                 timerange = command[len(f'pp{task}'):]
                 if timerange in ['today','yesterday','week','lastweek','season','lastseason'] or timerange.startswith('week'):
@@ -454,7 +454,7 @@ def bot_responses(id, tname, input_text):
                     if task in ['youth','dept','tgw','member']:
                         print(f"\nCalling deptpp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.deptpp(task, timerange, d, fmp_sid, fmp_ss, ct, access)
-                    if task in ['gyjn','oev','iev','edu','sv','cul','cult']:
+                    if task in ['gyjn','oev','iev','edu','sv','mt','cul','cult']:
                         print(f"\nCalling taskpp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.taskpp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
 

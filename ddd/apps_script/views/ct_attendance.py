@@ -16,13 +16,15 @@ import pandas as pd
 
         
 class GetMemberViewSet(APIView):
-    def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+    # Sign-in takes the username and password in the POST body, never the
+    # web address, so they stay out of server and proxy logs.
+    def post(self, request):
+        username = request.data.get('username')
+        password = request.data.get('password')
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTLogin @Username = '{username}', @Password = '{password}'")
+                cursor.execute("EXEC spCTLogin @Username = %s, @Password = %s", [username, password])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             if len(result) == 0:
@@ -39,7 +41,7 @@ class CTGetAttendanceSummaryViewSet(APIView):
         period = request.GET.get("Period")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetAttendanceSummary @TGW = '{uid}', @Period = '{period}'")
+                cursor.execute("EXEC spCTGetAttendanceSummary @TGW = %s, @Period = %s", [uid, period])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -52,7 +54,7 @@ class CTGetStudentListViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetStudents {uid}")
+                cursor.execute("EXEC spCTGetStudents %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -65,7 +67,7 @@ class CTSummaryGetAllDaysViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTSummaryGetAllDays {uid}")
+                cursor.execute("EXEC spCTSummaryGetAllDays %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -77,7 +79,7 @@ class CTSummaryGetClassViewSet(APIView):
         ctid = request.GET.get("CTID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTSummaryGetClass {ctid}")
+                cursor.execute("EXEC spCTSummaryGetClass %s", [ctid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -91,7 +93,7 @@ class CTSummaryGetClassSummaryViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTSummaryGetClassSummary @CTDayID = {ctid}, @TGW = '{uid}'")
+                cursor.execute("EXEC spCTSummaryGetClassSummary @CTDayID = %s, @TGW = %s", [ctid, uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -104,7 +106,7 @@ class CTGetAttendanceViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetStudentAttendance {uid}")
+                cursor.execute("EXEC spCTGetStudentAttendance %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -116,7 +118,7 @@ class CTGetStudHistoryViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetStudHistory {uid}")
+                cursor.execute("EXEC spCTGetStudHistory %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -128,7 +130,7 @@ class CTGetStudentViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetStudent {uid}")
+                cursor.execute("EXEC spCTGetStudent %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -141,7 +143,7 @@ class CTGetWeeklyScheduleViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTGetSchedule {uid}")
+                cursor.execute("EXEC spCTGetSchedule %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -154,7 +156,8 @@ class CTUpdateScheduleViewSet(APIView):
         data = request.data
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spCTUpdateSchedule @CTID = {data.get('CTID')}, @Date = '{data.get('Date')}', @Topic = '{data.get('Topic')}'")
+                cursor.execute("EXEC spCTUpdateSchedule @CTID = %s, @Date = %s, @Topic = %s",
+                               [data.get('CTID'), data.get('Date'), data.get('Topic')])
                 result = f"Update for CT Day {data.get('Date')} done"
 
             return Response(result, status=status.HTTP_200_OK)
@@ -166,9 +169,8 @@ class CTUpdateAttendanceViewSet(APIView):
         rec = request.data
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""EXEC spCTUpdateAttendance 
-                    @UID = '{rec.get('UID')}', @Attendance = '{rec.get('Attendance')}', @ID = {rec.get('ID')}, @Reason = {"'"+rec.get('Reason').replace("'","''")+"'" if rec.get('Reason') else "NULL"}
-                """)
+                cursor.execute("EXEC spCTUpdateAttendance @UID = %s, @Attendance = %s, @ID = %s, @Reason = %s",
+                               [rec.get('UID'), rec.get('Attendance'), rec.get('ID'), rec.get('Reason') or None])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -196,7 +198,7 @@ class CTGetCCTTransitionViewSet(APIView):
         uid = request.GET.get('UID')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBGetCCTTransition {uid}")
+                cursor.execute("EXEC spBBGetCCTTransition %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -209,7 +211,7 @@ class CTGetTransitionCTDetsViewSet(APIView):
         uid = request.GET.get('UID')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBGetTransitionCTDets {uid}")
+                cursor.execute("EXEC spBBGetTransitionCTDets %s", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -229,23 +231,17 @@ class UpdateTransitionCTViewSet(APIView):
         bltJDSN =   data.get('BLTJDSN')
         hmrmJDSN = data.get('HmrmJDSN')
         intDone = data.get('IntDone')
-        intDT = data.get('IntDT').replace("'","''")
-        reaction = data.get('Reaction').replace("'","''")
+        intDT = data.get('IntDT') or ''
+        reaction = data.get('Reaction') or ''
 
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"""EXEC spBBUpdateTransitionCT 
-                                    @UID = '{uid}', 
-                                    @TextBBT = '{textBBT}', 
-                                    @CTCardCT = '{ctCardCT}', 
-                                    @BLTDone = '{bltDone}', 
-                                    @BLTJDSN = '{bltJDSN}', 
-                                    @HmrmJDSN = '{hmrmJDSN}', 
-                                    @IntDone = '{intDone}', 
-                                    @IntDT = '{intDT}', 
-                                    @Reaction = '{reaction}'
-                               """)
+                cursor.execute(
+                    "EXEC spBBUpdateTransitionCT "
+                    "@UID = %s, @TextBBT = %s, @CTCardCT = %s, @BLTDone = %s, "
+                    "@BLTJDSN = %s, @HmrmJDSN = %s, @IntDone = %s, @IntDT = %s, @Reaction = %s",
+                    [uid, textBBT, ctCardCT, bltDone, bltJDSN, hmrmJDSN, intDone, intDT, reaction])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)

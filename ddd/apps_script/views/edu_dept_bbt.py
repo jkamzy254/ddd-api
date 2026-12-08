@@ -2,6 +2,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import text, lit
 
 import json
 import re
@@ -10,13 +11,15 @@ import pandas as pd
 # Create your views here.
         
 class GetMemberViewSet(APIView):
-    def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+    # Sign-in takes the username and password in the POST body, never the
+    # web address, so they stay out of server and proxy logs.
+    def post(self, request):
+        username = request.data.get('username')
+        password = request.data.get('password')
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBAppsScriptLogin @Username = '{username}', @Password = '{password}'")
+                cursor.execute("EXEC spBBAppsScriptLogin @Username = %s, @Password = %s", [username, password])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             if len(result) == 0:
@@ -91,7 +94,7 @@ class CheckBBTTransferViewSet(APIView):
         fishnum = request.GET.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBCheckBBTTransferDets @BBTID = {bbt}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBCheckBBTTransferDets @BBTID = %s, @FishNum = %s", [lit(bbt), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -106,7 +109,7 @@ class BBTransferBBTViewSet(APIView):
         fishnum = data.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBTransferBBT @BBTID = {bbt}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBTransferBBT @BBTID = %s, @FishNum = %s", [lit(bbt), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -120,7 +123,7 @@ class CheckCTTransferViewSet(APIView):
         fishnum = request.GET.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBCheckCTTransferDets @Ssn = {ssn}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBCheckCTTransferDets @Ssn = %s, @FishNum = %s", [lit(ssn), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -136,7 +139,8 @@ class BBTransferCenterViewSet(APIView):
         sft = data.get('SFT')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBTransferCenter @NewSsn = {ssn}, @UID = '{uid}', @SFT = '{sft}'")
+                cursor.execute("EXEC spBBTransferCenter @NewSsn = %s, @UID = %s, @SFT = %s",
+                               [lit(ssn), text(uid), text(sft)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -156,7 +160,8 @@ class UpdateCCTEduViewSet(APIView):
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"EXEC spBBUpdateCCTEdu @UID = {uid}, @CTCard = '{ctcard}', @CTSched = {ctsched}, @NotProceeding = {proceed}")
+                cursor.execute("EXEC spBBUpdateCCTEdu @UID = %s, @CTCard = %s, @CTSched = %s, @NotProceeding = %s",
+                               [text(uid), text(ctcard), lit(ctsched), lit(proceed)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -304,7 +309,7 @@ class GetBTMListViewSet(APIView):
         btm = request.GET.get('btm')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"SELECT * FROM BTMBBListFunction('{btm}')")
+                cursor.execute("SELECT * FROM BTMBBListFunction(%s)", [btm])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -317,7 +322,7 @@ class GetCurrentCTPerLeafViewSet(APIView):
         season = request.GET.get('season')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spSheetCurrentCTPerLeaf {season}")
+                cursor.execute("EXEC spSheetCurrentCTPerLeaf %s", [lit(season)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -413,7 +418,7 @@ class GetCTAttendanceViewSet(APIView):
         print(ssn)
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBGetCTAttendance {ssn}")
+                cursor.execute("EXEC spBBGetCTAttendance %s", [lit(ssn)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)

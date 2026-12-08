@@ -9,13 +9,15 @@ import pandas as pd
 # Create your views here.
         
 class GetMemberViewSet(APIView):
-    def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+    # Sign-in takes the username and password in the POST body, never the
+    # web address, so they stay out of server and proxy logs.
+    def post(self, request):
+        username = request.data.get('username')
+        password = request.data.get('password')
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEVAppsScriptLogin @Username = '{username}', @Password = '{password}'")
+                cursor.execute("EXEC spEVAppsScriptLogin @Username = %s, @Password = %s", [username, password])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             if len(result) == 0:
@@ -33,7 +35,7 @@ class FMPCheckFruitHistoryViewSet(APIView):
         phone = request.GET.get('Phone')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spFMPGetFruitHistory @User = '{user}', @Phone = '{phone}'")
+                cursor.execute("EXEC spFMPGetFruitHistory @User = %s, @Phone = %s", [user, phone])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -47,7 +49,7 @@ class FMPUnlockFruitViewSet(APIView):
         uid = request.GET.get('UID')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEVUnlockFruit @User = '{user}', @UID = '{uid}'")
+                cursor.execute("EXEC spEVUnlockFruit @User = %s, @UID = %s", [user, uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -61,7 +63,7 @@ class FMPGetMeetingsViewSet(APIView):
         uid = request.GET.get('UID')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEVGetMeetings @User = '{user}', @UID = '{uid}'")
+                cursor.execute("EXEC spEVGetMeetings @User = %s, @UID = %s", [user, uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -75,7 +77,7 @@ class FMPDeleteMeetingViewSet(APIView):
         meetingKey = request.GET.get('MeetingKey')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEVDeleteMeeting @User = '{user}', @MeetingKey = '{meetingKey}'")
+                cursor.execute("EXEC spEVDeleteMeeting @User = %s, @MeetingKey = %s", [user, meetingKey])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -120,7 +122,7 @@ class FMPExtendLockViewSet(APIView):
         date = request.GET.get('Date')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spManualExtendFruitLock @User = '{user}', @UID = '{uid}', @Date = '{date}'")
+                cursor.execute("EXEC spManualExtendFruitLock @User = %s, @UID = %s, @Date = %s", [user, uid, date])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)

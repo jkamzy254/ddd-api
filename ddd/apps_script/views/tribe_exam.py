@@ -2,6 +2,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import text, lit
 
 import json
 import pandas as pd
@@ -9,9 +10,11 @@ import pandas as pd
 # Create your views here.
         
 class GetMemberViewSet(APIView):
-    def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+    # Sign-in takes the username and password in the POST body, never the
+    # web address, so they stay out of server and proxy logs.
+    def post(self, request):
+        username = request.data.get('username')
+        password = request.data.get('password')
         
         try:
             with connection.cursor() as cursor:
@@ -32,10 +35,10 @@ class GetGroupViewSet(APIView):
         examid = request.GET.get('eid')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""SELECT M.*, E.Score, E.Reason, E.ReportDate 
-                                    FROM MembersGetGroupViewFunction('{uid}') M 
-                                    LEFT JOIN (Select * From ExamResultsTable WHERE ExamID = {examid}) E ON E.UID = M.UID ORDER BY GID, Pos, ID
-                               """)
+                cursor.execute("SELECT M.*, E.Score, E.Reason, E.ReportDate "
+                               "FROM MembersGetGroupViewFunction(%s) M "
+                               "LEFT JOIN (Select * From ExamResultsTable WHERE ExamID = %s) E ON E.UID = M.UID "
+                               "ORDER BY GID, Pos, ID", [uid, lit(examid)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -49,10 +52,10 @@ class GetMyGroupViewSet(APIView):
         examid = request.GET.get('eid')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""SELECT M.*, E.Score, E.Reason, E.ReportDate 
-                                    FROM MembersGetMyGroupFunction('{uid}') M 
-                                    LEFT JOIN (Select * From ExamResultsTable WHERE ExamID = {examid}) E ON E.UID = M.UID ORDER BY GID, Pos, ID
-                               """)
+                cursor.execute("SELECT M.*, E.Score, E.Reason, E.ReportDate "
+                               "FROM MembersGetMyGroupFunction(%s) M "
+                               "LEFT JOIN (Select * From ExamResultsTable WHERE ExamID = %s) E ON E.UID = M.UID "
+                               "ORDER BY GID, Pos, ID", [uid, lit(examid)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -67,12 +70,13 @@ class UpdateExamScoreViewSet(APIView):
         score = data.get('score')
         examid = data.get('examid')
         reporter = data.get('reporter')
-        reason = data.get('reason').replace("'","''")
+        reason = data.get('reason')
 
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"EXEC spExamReportScore @ExamID = {examid}, @UID = '{uid}', @Score = {score}, @Reason = '{reason}', @Reporter = '{reporter}'")
+                cursor.execute("EXEC spExamReportScore @ExamID = %s, @UID = %s, @Score = %s, @Reason = %s, @Reporter = %s",
+                               [lit(examid), text(uid), lit(score), text(reason), text(reporter)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -87,12 +91,13 @@ class UpdateExamScoreSheetsViewSet(APIView):
         score = data.get('score')
         examid = data.get('examid')
         reporter = data.get('reporter')
-        reason = data.get('reason').replace("'","''")
+        reason = data.get('reason')
 
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"EXEC spExamReportScore @ExamID = {examid}, @EVID = '{evid}', @Score = {score}, @Reason = '{reason}', @Reporter = '{reporter}'")
+                cursor.execute("EXEC spExamReportScore @ExamID = %s, @EVID = %s, @Score = %s, @Reason = %s, @Reporter = %s",
+                               [lit(examid), text(evid), lit(score), text(reason), text(reporter)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)

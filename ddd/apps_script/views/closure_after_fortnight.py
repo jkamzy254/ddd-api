@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import text
 
 import json
 import pandas as pd
@@ -14,14 +15,25 @@ import pandas as pd
 # Create your views here.
         
 class GetMemberViewSet(APIView):
+    # Sign-in reads the username and password from the POST body. GET, with
+    # them in the web address where logs keep them, still works only until
+    # the app calling closureGetMember/ sends a POST; then delete get().
     def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+        return self.login(request.GET)
+
+    def post(self, request):
+        return self.login(request.data)
+
+    def login(self, source):
+        username = source.get('username')
+        password = source.get('password')
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""Select UID, PREFERRED_NAME as 'Name' From MemberData 
-                               Where BBT = 1 And Username = '{username}' And Password = '{password}' AND UID IN (Select BBT_ID From PrevSsnStudentsView)""")
+                cursor.execute("Select UID, PREFERRED_NAME as 'Name' From MemberData "
+                               "Where BBT = 1 And Username = %s And Password = %s "
+                               "AND UID IN (Select BBT_ID From PrevSsnStudentsView)",
+                               [username, password])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             if len(result) == 0:
@@ -38,7 +50,8 @@ class GetStudentsViewSet(APIView):
         print(uid)
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"Select UID, FruitName, Stat_Abbr From PrevSsnStudentsView WHERE BBT_ID = '{uid}' And Stat_Abbr != 'FA'")
+                cursor.execute("Select UID, FruitName, Stat_Abbr From PrevSsnStudentsView "
+                               "WHERE BBT_ID = %s And Stat_Abbr != 'FA'", [uid])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -50,17 +63,14 @@ class ReportStudentViewSet(APIView):
         fid = request.data['fid']
         uid = request.data['uid']
         reason = request.data['reason']
-        description = request.data['description'].replace("'", "''")
+        description = request.data['description']
         
         print(reason)
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""EXEC spBBReportFortnightFallen 
-                                    @UID = '{fid}', 
-                                    @Reason = '{description}', 
-                                    @ReasonCategory = '{reason}', 
-                                    @Reporter = '{uid}'
-                               """)
+                cursor.execute("EXEC spBBReportFortnightFallen "
+                               "@UID = %s, @Reason = %s, @ReasonCategory = %s, @Reporter = %s",
+                               [text(fid), text(description), text(reason), text(uid)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)

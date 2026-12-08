@@ -13,10 +13,11 @@ them in urls.py with the others (the lines are also in ct_attendance.py):
     POST ctClassNote/    { ActorUID, CTDayID, Objectives, StudentResponse, Problems }
     GET  ctClassReport/  ?CTDayID= &UID=          { Ok, Res, Text, Linked, CanSend, GroupTitle,
                                                     CanPost, PostedBy, PostedWhen, Posts, LongTerm }
-    POST ctClassReport/  { ActorUID, CTDayID, To }  To 'leaders': "Post report", to every current
-                                                    SMN (TID 11, PID 200) and the session's GSN;
-                                                    'me' (default): ActorUID's own chat;
+    POST ctClassReport/  { ActorUID, CTDayID, To }  'me' (default): ActorUID's own chat;
                                                     'group': the session's linked group.
+                                                    'leaders' (the old Post report, to the SMNs) is
+                                                    refused: the GSN and Main JDSN forward the 10 pm
+                                                    report to the SMN themselves.
                                                     Every send is logged (CTClassReportPostTable).
     POST ctClassReport/  { Action: 'SetLongTerm', ActorUID, CTID, LongTerm }
                          the session's long-term threshold (2-30 classes missed in a row)
@@ -807,7 +808,10 @@ class CTClassReportViewSet(APIView):
 
             to = str(rec.get('To') or 'me').lower()
             if to == 'leaders':
-                return _ok(post_report(actor, row))
+                # Removed from the site: the GSN and Main JDSN get the report at 10 pm and forward
+                # it to the SMN themselves. Refused here too, for a page left open from before.
+                return _ok({'Ok': 0, 'Res': 'Reports are no longer sent to the SMN from the app. '
+                                            'Use Send to me, then forward it on Telegram.'})
 
             if to == 'group':
                 if not row.get('GroupChatID'):

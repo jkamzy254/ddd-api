@@ -618,7 +618,7 @@ class CTCourseSaveViewSet(APIView):
         try:
             result = call_proc(
                 "EXEC spCTCourseSave @ActorUID = %s, @ID = %s, @Name = %s, "
-                "@Is_Active = %s, @StartDate = %s, @EndDate = %s",
+                "@Is_Active = %s, @StartDate = %s, @EndDate = %s, @SsnGrpID = %s",
                 [
                     rec.get('ActorUID'),
                     rec.get('ID'),
@@ -626,6 +626,9 @@ class CTCourseSaveViewSet(APIView):
                     1 if rec.get('Is_Active') in (1, '1', True, None) else 0,
                     rec.get('StartDate') or None,
                     rec.get('EndDate') or None,
+                    # The course's season group (sql/16). Without it every save,
+                    # a create or an edit, leaves the course with no season.
+                    None if rec.get('SsnGrpID') in (None, '') else rec.get('SsnGrpID'),
                 ],
             )
             return Response(result[0] if result else {'Res': 'No response', 'Ok': 0},

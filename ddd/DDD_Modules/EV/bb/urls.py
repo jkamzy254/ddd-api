@@ -31,5 +31,6 @@ urlpatterns = [
  
     #BB Reports
 	path('bbAddReport/', f.BBFormAddBBReportViewSet.as_view()),
+	path('bbAddFallen/', f.BBFormAddFallenViewSet.as_view()),
 	path('bbEditReport/', f.BBFormEditBBReportViewSet.as_view()),
 ]

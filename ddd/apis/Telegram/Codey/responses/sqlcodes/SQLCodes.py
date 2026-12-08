@@ -634,9 +634,11 @@ def memberfmp(timerange,g,sid,ss,ct,access,wn): # FMP FUNCTIONS
                   WHEN Task = 'OEV' AND Title = 'TJN' THEN 2
                   WHEN Task = 'IEV' AND Title = 'TJN' THEN 3
                   WHEN Task = 'EDU' AND Title = 'TJN' THEN 4
-                  WHEN Task = 'SV' AND Title = 'TJN' THEN 5
-                  WHEN Title = 'GGN' THEN 6
-                  ELSE 7
+                  WHEN Task = 'MT' AND Title = 'TJN' THEN 5
+                  WHEN Task = 'SV' AND Title = 'TJN' THEN 6
+                  WHEN Task = 'CULT' AND Title = 'TJN' THEN 7
+                  WHEN Title = 'GGN' THEN 8
+                  ELSE 9
                   END, MemberCode"""
     
     totalQ  = f"SELECT SUM(F)F, SUM(M)M, SUM(PP)PP, SUM(P)P, SUM(FE)FE FROM CodeyFMPPP({sid}, {s}, {e}) WHERE Grp IN {groups}"
@@ -797,7 +799,10 @@ def taskfmp(task,timerange,d,sid,ss,ct,access,wn): # FMP FUNCTIONS
                   'oev' : [' OEV TJN', " AND Task = 'OEV'"],
                   'iev' : [' IEV TJN', " AND Task = 'IEV'"],
                   'edu' : [' EDU TJN', " AND Task = 'EDU'"],
-                  'sv'  : [' SV TJN' , " AND Task = 'SV'"]}
+                  'mt'  : [' MT TJN' , " AND Task = 'MT'"],
+                  'sv'  : [' SV TJN' , " AND Task = 'SV'"],
+                  'cul' : [' CUL TJN', " AND Task = 'CULT'"],
+                  'cult': [' CULT TJN', " AND Task = 'CULT'"]}
     tasktitle = taskvalues[task][0]
     taskquery = taskvalues[task][1]
     
@@ -5279,7 +5284,7 @@ def hspreport(g, d, access, division): # EDU FUNCTIONS
 
     # print(f"New Dept Filter: {deptfilter}")
 
-    grpdept = g.capitalize().replace('Mw','MW') if access in ('Group','GGN') else d.replace('D[0-9]%','Youth').replace('Mw[0-9]%','MW').replace('Mw','MW').replace('24','24 Dept').replace('%','Church').replace('Nf','NF') # updated
+    grpdept = g.capitalize().replace('Mw','MW') if access in ('Group','GGN') else d.replace('D[0-9]%','Youth').replace('Mw[0-9]%','MW').replace('Mw','MW').replace('24','24 Dept').replace('%','Church').replace('Nf','NF')
     
     conn = odbc.connect(conn_str)
     
@@ -5652,7 +5657,7 @@ def deptpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
     else:
         total = str()
         
-    depttitle = d.replace('D[0-9]%','Youth').replace('Mw[0-9]%','MW').replace('24', '24 Dept').replace('%', 'Church')
+    depttitle = d.capitalize().replace('D[0-9]%','Youth').replace('Mw[0-9]%','MW').replace('24', '24 Dept').replace('%', 'Church')
 
     fmp = f"<b><u>{depttitle}{tasktitle} FMP : {timetitle}</u></b>\n\n<pre>{spc[6]}\n\n{group}{dept}{total}</pre>"
     fmp = re.sub(r'\.0',r'  ',fmp) # Replaces '.0' with empty space
@@ -5671,7 +5676,8 @@ def taskpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
                   'oev' : [' OEV TJN', " AND Task = 'OEV'"],
                   'iev' : [' IEV TJN', " AND Task = 'IEV'"],
                   'edu' : [' EDU TJN', " AND Task = 'EDU'"],
-                  'sv'  : [' SV TJN' , " AND Task = 'SV'"]}
+                  'sv'  : [' SV TJN' , " AND Task = 'SV'"],
+                  'cul' : [' CUL TJN', " AND Task = 'CUL'"]}
     tasktitle = taskvalues[task][0]
     taskquery = taskvalues[task][1]
     

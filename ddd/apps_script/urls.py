@@ -16,6 +16,7 @@ from .views import ct_weekly_tracker as cwt
 from .views import ct_group_transfer as cgt
 from .views import ct_session_calendar as csc
 from .views import ct_exams as cex
+from .views import ct_edu_ev as cee
 from django.views.generic.base import TemplateView
 
 from django.urls import path
@@ -110,6 +111,12 @@ urlpatterns = [
     path('ctExams/',                    cex.CTExamsViewSet.as_view()),
     path('ctExamSave/',                 cex.CTExamSaveViewSet.as_view()),
     path('ctExamLevelSave/',            cex.CTExamLevelSaveViewSet.as_view()),
+    path('ctEduEv/',                    cee.CTEduEvViewSet.as_view()),
+    path('ctEduSave/',                  cee.CTEduSaveViewSet.as_view()),
+    path('ctTrackerEvSessions/',        cee.CTTrackerEvSessionsViewSet.as_view()),
+    path('ctTrackerEvSummary/',         cee.CTTrackerEvSummaryViewSet.as_view()),
+    path('ctEduEvGoals/',               cee.CTEduEvGoalsViewSet.as_view()),
+    path('ctEduEvGoalSave/',            cee.CTEduEvGoalSaveViewSet.as_view()),
  
 	#HSP
 	path('eduGetMember/', ep.GetMemberViewSet.as_view()),

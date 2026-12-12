@@ -15,9 +15,10 @@ On the server as apps_script/views/bbt.py (next to church_regrouping.py). Routes
     path('bbtAdminActivity/',      bbt.BBTAdminActivityViewSet.as_view()),
 
 Settings (settings.py or the environment):
-    BBT_MATERIAL_KEY   optional shared secret. Set it, and the same value as the Apps Script
-                       property API_KEY, and every endpoint answers only a request carrying it
-                       as X-BBT-Key. Not set: they answer anyone, as the Church Regrouping ones do.
+    APPS_SCRIPT_SYNC_KEY   the shared secret the other Apps Script projects already use. Every
+                           endpoint here answers only a request carrying it as X-Sync-Key (the
+                           Apps Script property SYNC_KEY). Not set: every endpoint refuses, with
+                           a 403 that says so, rather than serving openly.
 
 The procedures are in the BBT Site project's sql/01_bbt_material.sql. They decide who may see or change what:
 a BTM member sees only their own BTM's material, a BBT sees BBT material and their own
@@ -110,32 +111,43 @@ def error_response(e):
     return Response({'error': sql_error(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-# --- the optional shared key ----------------------------------------------------------
+# --- the shared sync key (as church_regrouping.py) --------------------------------------
 
 _QUOTES = '"' + "'"
 
 
-def _key():
+def _setting(*names):
+    """The first of these that is set: settings.py, else the environment (.env)."""
+    for name in names:
+        value = getattr(settings, name, None) or os.environ.get(name)
+        if value:
+            return value
+    return None
+
+
+def _sync_key():
     # Spaces or quotes around the value (easy to paste into a .env or config var) are ignored.
-    key = getattr(settings, 'BBT_MATERIAL_KEY', None) or os.environ.get('BBT_MATERIAL_KEY') or ''
+    key = _setting('APPS_SCRIPT_SYNC_KEY') or ''
     return str(key).strip().strip(_QUOTES).strip()
 
 
 def key_refusal(request):
-    """None when no key is set or the request carries it; else the 403 to send."""
-    expected = _key()
+    """None when the request carries the sync key; else the 403 to send, saying which side is wrong."""
+    expected = _sync_key()
+    given = str(request.headers.get('X-Sync-Key') or '').strip().strip(_QUOTES).strip()
+    if expected and hmac.compare_digest(expected, given):
+        return None
     if not expected:
-        return None
-    given = str(request.headers.get('X-BBT-Key') or '').strip().strip(_QUOTES).strip()
-    if hmac.compare_digest(expected, given):
-        return None
-    why = ('The request has no X-BBT-Key header.' if not given
-           else 'The X-BBT-Key does not match BBT_MATERIAL_KEY on the Django server.')
+        why = 'APPS_SCRIPT_SYNC_KEY is not set on the Django server.'
+    elif not given:
+        why = 'The request has no X-Sync-Key header. Set the Apps Script property SYNC_KEY.'
+    else:
+        why = 'The X-Sync-Key does not match APPS_SCRIPT_SYNC_KEY on the Django server.'
     return Response({'error': 'Forbidden', 'reason': why}, status=status.HTTP_403_FORBIDDEN)
 
 
 class BBTView(APIView):
-    """An APIView whose handlers first check the shared key (when one is set)."""
+    """An APIView whose handlers first check the shared sync key."""
 
     def handle(self, request, work):
         return key_refusal(request) or work()

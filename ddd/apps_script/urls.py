@@ -17,6 +17,7 @@ from .views import ct_group_transfer as cgt
 from .views import ct_session_calendar as csc
 from .views import ct_exams as cex
 from .views import ct_edu_ev as cee
+from .views import bbt
 from django.views.generic.base import TemplateView
 
 from django.urls import path
@@ -195,6 +196,15 @@ urlpatterns = [
   	path('eduBBTGetGGNList/',      eb.EduGetGGNListViewSet.as_view()),
   	path('eduBBTGetLearners/',     eb.EduGetLearnersViewSet.as_view()),
   	path('eduBBTStartTeaching/',   eb.EduStartTeachingViewSet.as_view()),
+
+	#BBT Material
+	path('bbtGetMember/',          bbt.BBTGetMemberViewSet.as_view()),
+	path('bbtGetMaterial/',        bbt.BBTGetMaterialViewSet.as_view()),
+	path('bbtFetchFile/',          bbt.BBTFetchFileViewSet.as_view()),
+	path('bbtAdminContent/',       bbt.BBTAdminContentViewSet.as_view()),
+	path('bbtAdminSaveCategory/',  bbt.BBTAdminSaveCategoryViewSet.as_view()),
+	path('bbtAdminSaveMaterial/',  bbt.BBTAdminSaveMaterialViewSet.as_view()),
+	path('bbtAdminActivity/',      bbt.BBTAdminActivityViewSet.as_view()),
 
  
 	#Tribe Exam System

@@ -113,7 +113,7 @@ CTTrackerMarkSaveViewSet = _writer(
 )
 CTTrackerCheckpointSaveViewSet = _writer(
     'spCTTrackerCheckpointSave',
-    ['ActorUID', 'CTID', 'Mode', 'MilestoneID', 'SessionCheckpointID', 'Name', 'Week'],
+    ['ActorUID', 'CTID', 'Mode', 'MilestoneID', 'SessionCheckpointID', 'Name', 'Week', 'DueDate'],
     ints={'CTID', 'MilestoneID', 'SessionCheckpointID', 'Week'},
 )
 

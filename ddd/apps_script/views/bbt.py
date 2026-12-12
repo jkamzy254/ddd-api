@@ -27,7 +27,7 @@ everything; a GGN manages only their own BTM's material. These views only pass v
 
 Replies (what Code.js expects):
     bbtGetMember           200 [member] | 401 wrong login | 403 {"error": "not_member"}
-    bbtGetMaterial         200 {"categories": [...], "materials": [...], "btms": [...staff only]}
+    bbtGetMaterial         200 {"categories": [...], "materials": [...]}
     bbtFetchFile           200 [material, with LinkID] | 404 not hers to open
     bbtAdminContent        200 {"btms": [...], "categories": [...], "materials": [...]}
     bbtAdminSave*          200 [{"Ok", "Res", "ID"}]   (Ok = 0 carries the reason)
@@ -190,8 +190,7 @@ class BBTGetMemberViewSet(BBTView):
 
 # --- reads ----------------------------------------------------------------------------
 
-# Three result sets: the categories, the materials this member may see (with their LastOpened),
-# and, for staff only, every BTM.
+# Two result sets: the categories, then the materials this member may see (with their LastOpened).
 class BBTGetMaterialViewSet(BBTView):
     def get(self, request):
         return self.handle(request, lambda: self.read(request))
@@ -207,8 +206,7 @@ class BBTGetMaterialViewSet(BBTView):
                 sets = fetch_sets(cursor)
 
             return Response({'categories': sets[0] if len(sets) > 0 else [],
-                             'materials':  sets[1] if len(sets) > 1 else [],
-                             'btms':       sets[2] if len(sets) > 2 else []},
+                             'materials':  sets[1] if len(sets) > 1 else []},
                             status=status.HTTP_200_OK)
         except Exception as e:
             return error_response(e)

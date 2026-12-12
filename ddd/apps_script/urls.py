@@ -205,6 +205,12 @@ urlpatterns = [
 	path('bbtAdminSaveCategory/',  bbt.BBTAdminSaveCategoryViewSet.as_view()),
 	path('bbtAdminSaveMaterial/',  bbt.BBTAdminSaveMaterialViewSet.as_view()),
 	path('bbtAdminActivity/',      bbt.BBTAdminActivityViewSet.as_view()),
+	path('bbtAdminAccess/',        bbt.BBTAdminAccessViewSet.as_view()),
+	path('bbtAdminFindPerson/',    bbt.BBTAdminFindPersonViewSet.as_view()),
+	path('bbtAdminArchiveBTM/',    bbt.BBTAdminArchiveBTMViewSet.as_view()),
+	path('bbtAdminGrant/',         bbt.BBTAdminGrantViewSet.as_view()),
+	path('bbtAdminDecide/',        bbt.BBTAdminDecideViewSet.as_view()),
+	path('bbtAdminRevoke/',        bbt.BBTAdminRevokeViewSet.as_view()),
 
  
 	#Tribe Exam System

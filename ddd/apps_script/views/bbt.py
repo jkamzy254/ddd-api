@@ -13,6 +13,12 @@ On the server as apps_script/views/bbt.py (next to church_regrouping.py). Routes
     path('bbtAdminSaveCategory/',  bbt.BBTAdminSaveCategoryViewSet.as_view()),
     path('bbtAdminSaveMaterial/',  bbt.BBTAdminSaveMaterialViewSet.as_view()),
     path('bbtAdminActivity/',      bbt.BBTAdminActivityViewSet.as_view()),
+    path('bbtAdminAccess/',        bbt.BBTAdminAccessViewSet.as_view()),
+    path('bbtAdminFindPerson/',    bbt.BBTAdminFindPersonViewSet.as_view()),
+    path('bbtAdminArchiveBTM/',    bbt.BBTAdminArchiveBTMViewSet.as_view()),
+    path('bbtAdminGrant/',         bbt.BBTAdminGrantViewSet.as_view()),
+    path('bbtAdminDecide/',        bbt.BBTAdminDecideViewSet.as_view()),
+    path('bbtAdminRevoke/',        bbt.BBTAdminRevokeViewSet.as_view()),
 
 Settings (settings.py or the environment):
     APPS_SCRIPT_SYNC_KEY   the shared secret the other Apps Script projects already use. Every
@@ -22,7 +28,10 @@ Settings (settings.py or the environment):
 
 The procedures are in the BBT Site project's sql/01_bbt_material.sql. They decide who may see or change what:
 a BTM member sees only their own BTM's material, a BBT sees BBT material and their own
-BTM's, Edu Dept (admins and GGNs) sees everything. Admins (IT admin, Edu Dept BJN) manage
+BTM's, Edu Dept (admins and GGNs) sees everything, except an archived BTM's material, which
+only those given special access still see. Special access is a whitelist: a person or a role
+(TID + PID) given a BTM, categories or items; the IT head admin (TID 8, PID >= 240) approves
+everyone else's, and IT admins (TID 8, PID >= 200) see all whitelisted material. Admins (IT admin, Edu Dept BJN) manage
 everything; a GGN manages only their own BTM's material. These views only pass values on.
 
 Replies (what Code.js expects):
@@ -32,6 +41,9 @@ Replies (what Code.js expects):
     bbtAdminContent        200 {"btms": [...], "categories": [...], "materials": [...]}
     bbtAdminSave*          200 [{"Ok", "Res", "ID"}]   (Ok = 0 carries the reason)
     bbtAdminActivity       200 [activity rows, newest first]
+    bbtAdminAccess         200 {"grants": [...], "roles": [...]}  (admins)
+    bbtAdminFindPerson     200 [people with that EV ID, usually one] (admins)
+    bbtAdminArchiveBTM, bbtAdminGrant, bbtAdminDecide, bbtAdminRevoke   200 [{"Ok", "Res", "ID"}]
 A refusal the procedure THROWs (50000 and up) arrives as 500 {"error": "<its sentence>"}.
 
 Every value is bound with %s. Nothing from the request is formatted into SQL.
@@ -342,6 +354,159 @@ class BBTAdminSaveMaterialViewSet(BBTView):
                      to_int(data.get('SortOrder')) or 0, to_bit(data.get('Active')),
                      to_date(data.get('MaterialDate'))]
                 )
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# --- archiving and special access (admins only; the procedures check) -----------------------
+
+# Two result sets for the Access tab: every grant of special access (requests waiting first),
+# then the roles there are (TID + PID) to choose from.
+class BBTAdminAccessViewSet(BBTView):
+    def get(self, request):
+        return self.handle(request, lambda: self.read(request))
+
+    def read(self, request):
+        uid = request.GET.get('UID')
+        if not uid:
+            return Response({'error': 'UID is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBTMatAccess @UID = %s", [uid])
+                sets = fetch_sets(cursor)
+
+            return Response({'grants': sets[0] if len(sets) > 0 else [],
+                             'roles':  sets[1] if len(sets) > 1 else []},
+                            status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# Who has this EV ID (TaskDeptDate, today), and whether they can sign in.
+class BBTAdminFindPersonViewSet(BBTView):
+    def get(self, request):
+        return self.handle(request, lambda: self.read(request))
+
+    def read(self, request):
+        uid = request.GET.get('UID')
+        evid = (request.GET.get('EVID') or '').strip()
+        if not uid or not re.match(r'^[A-Za-z0-9-]{1,20}$', evid):
+            return Response({'error': 'UID and EVID are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBTMatFindPerson @UID = %s, @EVID = %s", [uid, evid])
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# Archive a BTM's material (Archived true) or make it available again.
+class BBTAdminArchiveBTMViewSet(BBTView):
+    def post(self, request):
+        return self.handle(request, lambda: self.save(request.data))
+
+    def save(self, data):
+        actor = data.get('ActorUID')
+        btm = to_int(data.get('BTMID'))
+        if not actor or btm is None:
+            return Response({'error': 'ActorUID and BTMID are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "EXEC spBBTMatArchiveBTM @ActorUID = %s, @BTMID = %s, @Archived = %s",
+                    [actor, btm, to_bit(data.get('Archived'))]
+                )
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# Give special access to one person (PersonUID) or a role (TID and PID): Scope All (a BTM, or
+# BBT material), Category or Item. The IT head admin's are approved at once; anyone else's wait
+# for them. IDs (category or material IDs) reach the procedure as digits and commas only.
+class BBTAdminGrantViewSet(BBTView):
+    def post(self, request):
+        return self.handle(request, lambda: self.save(request.data))
+
+    def save(self, data):
+        actor = data.get('ActorUID')
+        person = blank_to_none(data.get('PersonUID'))
+        tid, pid = to_int(data.get('TID')), to_int(data.get('PID'))
+        scope = data.get('Scope')
+        one_target = (person is not None) != (tid is not None and pid is not None)
+        if not actor or not one_target or scope not in ('All', 'Category', 'Item'):
+            return Response({'error': 'ActorUID, Scope, and PersonUID or TID and PID, are required.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if person is not None:
+            tid = pid = None
+
+        ids = data.get('IDs') or []
+        if isinstance(ids, str):
+            ids = ids.split(',')
+        ids = [n for n in (to_int(x) for x in ids) if n is not None and n > 0]
+        ids = ','.join(str(n) for n in dict.fromkeys(ids))[:4000] or None
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "EXEC spBBTMatGrant @ActorUID = %s, @PersonUID = %s, @TID = %s, @PID = %s, @Scope = %s, "
+                    "@BTMID = %s, @IDs = %s, @Until = %s",
+                    [actor, str(person)[:20] if person is not None else None, tid, pid, scope,
+                     to_int(data.get('BTMID')), ids, to_date(data.get('Until'))]
+                )
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# The IT head admin approves (Approve true) or declines a request: every pending grant in it.
+class BBTAdminDecideViewSet(BBTView):
+    def post(self, request):
+        return self.handle(request, lambda: self.save(request.data))
+
+    def save(self, data):
+        actor = data.get('ActorUID')
+        grant = to_int(data.get('GrantID'))
+        if not actor or grant is None:
+            return Response({'error': 'ActorUID and GrantID are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBTMatDecide @ActorUID = %s, @GrantID = %s, @Approve = %s",
+                               [actor, grant, to_bit(data.get('Approve'))])
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return error_response(e)
+
+
+# Remove one grant of special access, or withdraw a request. Any admin.
+class BBTAdminRevokeViewSet(BBTView):
+    def post(self, request):
+        return self.handle(request, lambda: self.save(request.data))
+
+    def save(self, data):
+        actor = data.get('ActorUID')
+        grant = to_int(data.get('GrantID'))
+        if not actor or grant is None:
+            return Response({'error': 'ActorUID and GrantID are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBTMatRevoke @ActorUID = %s, @GrantID = %s", [actor, grant])
                 result = fetch_rows(cursor)
 
             return Response(result, status=status.HTTP_200_OK)

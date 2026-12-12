@@ -192,6 +192,9 @@ urlpatterns = [
   	path('eduBBTEndLicense/',      eb.EduEndBBTLicenseViewSet.as_view()),
   	path('eduBBTGetFallenBBs/',    eb.EduGetFallenBBsViewSet.as_view()),
   	path('eduBBTGetTransferSeasons/', eb.EduGetTransferSeasonsViewSet.as_view()),
+  	path('eduBBTGetGGNList/',      eb.EduGetGGNListViewSet.as_view()),
+  	path('eduBBTGetLearners/',     eb.EduGetLearnersViewSet.as_view()),
+  	path('eduBBTStartTeaching/',   eb.EduStartTeachingViewSet.as_view()),
 
  
 	#Tribe Exam System

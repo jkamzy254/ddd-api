@@ -180,12 +180,19 @@ def _pagination_row(page: int, pages: int, prefix: str) -> Optional[list]:
 async def _folder_menu(
     folder_id: Optional[str], client: AsyncLividClient, page: int = 0,
     mode: str = "upload", detail: Optional[dict] = None,
+    session: Optional[dict] = None, videos: Optional[list] = None,
 ) -> tuple[str, list]:
     """Folder listing, alphabetical. In upload mode the current folder offers
     '💾 Save here'; in browse mode it offers '📹 Videos (n)' instead.
 
     `detail` lets a caller that already fetched GET /v2/folders/{id} hand it in
-    rather than making the same request a second time.
+    rather than making the same request a second time; `videos` does the same
+    for the folder's video list.
+
+    Video counts never come from folder["_count"]["videos"]: Livid now reports
+    0 there for every folder. In browse mode the current folder's own videos are
+    listed (and cached in `session`, so the '📹 Videos' button needn't refetch);
+    the subfolder labels come from POST /v2/folders/video-counts.
     """
     video_count = 0
     if folder_id is None:
@@ -195,7 +202,13 @@ async def _folder_menu(
     else:
         detail = detail or await client.get_folder(folder_id)
         folders = detail["childFolders"]["folders"]
-        video_count = detail["folder"]["_count"]["videos"]
+        if mode == "browse":
+            if videos is None:
+                videos = await client.list_videos(folder_id)
+            video_count = len(videos)
+            if session is not None:
+                session["browse_videos"] = videos
+                session["browse_folder"] = folder_id
         header = ("📁 Save here, or go into a subfolder:" if mode == "upload"
                   else f"📁 {detail['folder']['name']}")
 
@@ -214,8 +227,17 @@ async def _folder_menu(
             # always session['stack'][-1].
             rows.append([Button.inline(f"📹 Videos ({video_count})", data=b"bvideos:0")])
 
+    # Labels count every video below each subfolder. They are only a hint, so a
+    # failed lookup just drops them (an expired session still raises).
+    try:
+        counts = await client.folder_video_counts([f["id"] for f in chunk])
+    except httpx.HTTPError:
+        log.exception("folder video-counts failed")
+        counts = {}
+
     for f in chunk:
-        label = f["name"] + (f" ({f['_count']['videos']})" if f["_count"]["videos"] else "")
+        n = counts.get(f["id"], 0)
+        label = f["name"] + (f" ({n})" if n else "")
         rows.append([Button.inline(label, data=f"nav:{f['id']}".encode('utf-8'))])
 
     page_row = _pagination_row(page, pages, "page")
@@ -691,19 +713,26 @@ async def folder_callback(event):
     elif data.startswith("nav:"):
         folder_id = data.split(":", 1)[1]
         detail = await client.get_folder(folder_id)
-        counts = detail["folder"]["_count"]
+        # _count.childFolders is still accurate; _count.videos is always 0 now,
+        # so videos are counted by listing them.
+        is_leaf = not detail["childFolders"]["folders"]
         upload["stack"].append(folder_id)
         upload["folder_page"] = 0  # entering a new level starts at page 1
 
         if mode == "browse":
+            videos = await client.list_videos(folder_id)
             # A leaf folder that holds videos goes straight to the listing --
             # its folder menu would only be the Videos button and Back.
-            if counts["childFolders"] == 0 and counts["videos"]:
-                await _show_browse_videos(event, upload, client, refetch=True)
+            if is_leaf and videos:
+                upload["browse_videos"] = videos
+                upload["browse_folder"] = folder_id
+                await _show_browse_videos(event, upload, client)
             else:
-                text, buttons = await _folder_menu(folder_id, client, mode=mode, detail=detail)
+                text, buttons = await _folder_menu(
+                    folder_id, client, mode=mode, detail=detail, session=upload, videos=videos
+                )
                 await event.edit(text, buttons=buttons)
-        elif counts["childFolders"] == 0:
+        elif is_leaf:
             await _target_folder_chosen(event, folder_id, upload)
         else:
             text, buttons = await _folder_menu(folder_id, client, mode=mode, detail=detail)
@@ -714,21 +743,24 @@ async def folder_callback(event):
             upload["stack"].pop()
         upload["folder_page"] = 0
         parent = upload["stack"][-1] if upload["stack"] else None
-        text, buttons = await _folder_menu(parent, client, mode=mode)
+        text, buttons = await _folder_menu(parent, client, mode=mode, session=upload)
         await event.edit(text, buttons=buttons)
 
     elif data.startswith("page:"):
         page = int(data.split(":", 1)[1])
         upload["folder_page"] = page
         current = upload["stack"][-1] if upload["stack"] else None
-        text, buttons = await _folder_menu(current, client, page=page, mode=mode)
+        text, buttons = await _folder_menu(current, client, page=page, mode=mode, session=upload)
         await event.edit(text, buttons=buttons)
 
     # ----- browse mode: folder -> video list -> action menu -----
 
     elif data.startswith("bvideos:"):
         page = int(data.split(":", 1)[1])
-        await _show_browse_videos(event, upload, client, page=page, refetch=True)
+        # The folder menu that showed this button has just listed and cached
+        # this folder's videos; _show_browse_videos refetches if the cache
+        # belongs to another folder.
+        await _show_browse_videos(event, upload, client, page=page)
 
     elif data.startswith("bvpage:"):
         page = int(data.split(":", 1)[1])
@@ -742,7 +774,7 @@ async def folder_callback(event):
         # Video list -> back to the folder menu (without leaving the folder).
         current = upload["stack"][-1] if upload["stack"] else None
         text, buttons = await _folder_menu(
-            current, client, page=upload.get("folder_page", 0), mode=mode
+            current, client, page=upload.get("folder_page", 0), mode=mode, session=upload
         )
         await event.edit(text, buttons=buttons)
 

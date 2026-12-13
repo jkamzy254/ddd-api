@@ -81,9 +81,11 @@ def cmd_seed(dry_run: bool, sample: int) -> None:
     client = _client()
     planned, skipped = [], []
     for f, full_path in walk_folders(client):
-        if not f.get("_count", {}).get("videos"):
-            continue
+        # Livid's _count.videos is always 0 now, so list the folder's videos to
+        # tell whether it has any.
         try:
+            if not client.list_videos(f["id"]):
+                continue
             policy = infer_policy(client, f["id"], sample)
         except LividError as exc:
             print(f"!! {full_path}: could not inspect videos ({exc})")

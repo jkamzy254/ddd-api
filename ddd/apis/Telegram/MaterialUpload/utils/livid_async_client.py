@@ -165,6 +165,22 @@ class AsyncLividClient:
         data = await self.get_folder(folder_id)
         return data["childFolders"]["folders"]
 
+    async def folder_video_counts(self, folder_ids: list[str]) -> dict[str, int]:
+        """POST /v2/folders/video-counts -> {folderId: count}.
+
+        Use this, not folder["_count"]["videos"]: since Dec 2026 Livid returns
+        0 there for every folder, even ones holding videos.
+
+        Each count includes the videos in the folder's subfolders. Only pass
+        sibling folders: if one id is an ancestor of another, Livid folds the
+        descendant into the ancestor's total and drops it from the reply.
+        """
+        if not folder_ids:
+            return {}
+        r = await self.client.post(f"{API_BASE}/v2/folders/video-counts", json={"ids": folder_ids})
+        raise_for_status(r)
+        return {k: int(v or 0) for k, v in (r.json() or {}).items()}
+
     # ---------- videos: read ----------
 
     async def list_videos(self, folder_id: str) -> list[VideoPreview]:

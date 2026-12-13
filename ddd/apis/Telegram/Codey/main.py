@@ -15,6 +15,7 @@ from telegram import ForceReply, Update, Bot, ReplyKeyboardMarkup
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from .responses.regrouping_handler import ptb_church_regrp_button
+from .responses.ct_report_handler import ptb_ct_report_button, ptb_ct_report_command
 
 bot = Bot(token=os.environ.get('CODEY_BOT_TOKEN'))
 
@@ -143,6 +144,10 @@ def main():
     # Church Regrouping Accept/Decline buttons (crg:a:<id> / crg:d:<id>). Keep this ahead of
     # any CallbackQueryHandler added later without a pattern, or it would take these presses.
     application.add_handler(CallbackQueryHandler(ptb_church_regrp_button, pattern=r'^crg:'))
+    # CT Attendance class reports (moved from Centri): /ctreport, /ctgroup and the report
+    # buttons (ctr:...). Ahead of handle_message, which takes every text, commands included.
+    application.add_handler(CommandHandler(['ctreport', 'ctgroup'], ptb_ct_report_command))
+    application.add_handler(CallbackQueryHandler(ptb_ct_report_button, pattern=r'^ctr:'))
     application.add_handler(MessageHandler(filters.TEXT, handle_message))
     application.add_error_handler(error)
 

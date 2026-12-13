@@ -14,7 +14,9 @@ import traceback
 from telegram import ForceReply, Update, Bot, ReplyKeyboardMarkup
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from .responses.ct_report_handler import ptb_ct_report_button, ptb_ct_report_command
+# CT class reports moved to Codey. Centri only answers the buttons on reports it sent
+# before the move, so they keep working; the handler now lives with Codey.
+from ..Codey.responses.ct_report_handler import ptb_ct_report_button
 
 bot = Bot(token=os.environ.get('CENTRI_BOT_TOKEN')) # type: ignore
 
@@ -54,7 +56,7 @@ def main():
     # application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, echo))
     # Church Regrouping Accept/Decline buttons (crg:a:<id> / crg:d:<id>). Keep this ahead of
     # any CallbackQueryHandler added later without a pattern, or it would take these presses.
-    application.add_handler(CommandHandler(['ctreport', 'ctgroup'], ptb_ct_report_command))
+    # /ctreport and /ctgroup are Codey's now.
     application.add_handler(CallbackQueryHandler(ptb_ct_report_button, pattern=r'^ctr:'))
 
     # Run the bot until the user presses Ctrl-C

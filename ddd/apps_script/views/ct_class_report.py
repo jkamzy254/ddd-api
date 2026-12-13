@@ -37,7 +37,9 @@ send_unposted_to_smn (the old 11:30 pm send to the SMNs) is kept for a send by h
 (ctReportReminders/ with Job 'autosend') but is no longer scheduled.
 
 Settings (settings.py or the environment), as the server names them:
-    CENTRI_BOT_TOKEN          the bot that sends the reports
+    CODEY_BOT_TOKEN           the bot that sends the reports (Codey; its worker takes
+                              /ctreport, /ctgroup and the report buttons). CT_REPORT_BOT_TOKEN,
+                              if set, is used instead (Centri sent them until December 2026)
     APPS_SCRIPT_SYNC_KEY      the shared secret the bot worker sends as X-Sync-Key
                               (the worker's CT_ATTENDANCE_SYNC_KEY must hold the same value)
     CT_ATTENDANCE_APP_URL     the web app's /exec address, for the 10 pm report's link button
@@ -309,7 +311,7 @@ def report_row(actor_uid, ct_day_id):
 # --- Telegram ----------------------------------------------------------------------------
 
 def _bot_token():
-    return _setting('CENTRI_BOT_TOKEN')
+    return _setting('CT_REPORT_BOT_TOKEN', 'CODEY_BOT_TOKEN')
 
 
 def _telegram(method, body):
@@ -611,8 +613,9 @@ def team_heading(p):
 def send_report_reminders(run=True, for_date=None):
     """Today's classes whose report is not posted (spCTReportRemindersDue) go to their
        session's GSN and Main JDSN: the report itself, headed team_heading, with a link to
-       the class. JDSNs get nothing (the procedure still lists them; they are skipped), and
-       nothing goes to the SMN: the team sends it on. Each class is claimed by the first
+       the class. Only IsLead rows are sent (since sql/52 the procedure lists only those,
+       and only while they hold a CT position), and nothing goes to the SMN: the team
+       sends it on. Each class is claimed by the first
        caller, so the four web workers' schedulers send once.
        run=False: only lists who would get it.
        Returns {Classes, Sent, Total, NoTelegram} (run) or the rows (preview)."""

@@ -663,9 +663,7 @@ class ChurchRegrpGetMemberViewSet(APIView):
         except Exception as e:
             return error_response(e)
 
-    def get(self, request):
-        return self.login(request.GET)
-
+    # POST only: the username and password never go in the web address.
     def post(self, request):
         return self.login(request.data)
 

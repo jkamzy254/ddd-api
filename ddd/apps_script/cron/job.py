@@ -163,3 +163,25 @@ def ct_report_reminders():
     from ..views.ct_class_report import ct_report_reminders as run
     run()
 
+def ct_attendance_auto_absent():
+    """
+    Hourly from 05:00 Melbourne: for today's classes, a student with no mark
+    yet whose last two classes are both marked Absent is marked Absent, with
+    the reason of their latest absence that has one (sql/50). Each is marked
+    this way once per class, so a JDSN who changes the mark is not overruled.
+
+    Safe under several workers: the procedure takes an app lock, so one run
+    marks and the others skip. Do not wrap in transaction.atomic(); the
+    procedure owns its transaction.
+    """
+    close_old_connections()
+
+    with connection.cursor() as cursor:
+        cursor.execute("EXEC dbo.spCTAttendanceAutoAbsent")
+        rows = cursor.fetchall() if cursor.description else []
+        cols = [c[0] for c in cursor.description] if cursor.description else []
+
+    if rows and cols and cols[0] == "Done" and len(cols) == 2:
+        print("ct_attendance_auto_absent: %s" % rows[0][0])   # another worker's run had the lock
+    else:
+        print("ct_attendance_auto_absent: %d marked absent" % len(rows))

@@ -16,6 +16,8 @@ from .views import ct_weekly_tracker as cwt
 from .views import ct_group_transfer as cgt
 from .views import ct_session_calendar as csc
 from .views import ct_exams as cex
+from .views import ct_edu_ev as cee
+from .views import bbt
 from django.views.generic.base import TemplateView
 
 from django.urls import path
@@ -110,6 +112,12 @@ urlpatterns = [
     path('ctExams/',                    cex.CTExamsViewSet.as_view()),
     path('ctExamSave/',                 cex.CTExamSaveViewSet.as_view()),
     path('ctExamLevelSave/',            cex.CTExamLevelSaveViewSet.as_view()),
+    path('ctEduEv/',                    cee.CTEduEvViewSet.as_view()),
+    path('ctEduSave/',                  cee.CTEduSaveViewSet.as_view()),
+    path('ctTrackerEvSessions/',        cee.CTTrackerEvSessionsViewSet.as_view()),
+    path('ctTrackerEvSummary/',         cee.CTTrackerEvSummaryViewSet.as_view()),
+    path('ctEduEvGoals/',               cee.CTEduEvGoalsViewSet.as_view()),
+    path('ctEduEvGoalSave/',            cee.CTEduEvGoalSaveViewSet.as_view()),
  
 	#HSP
 	path('eduGetMember/', ep.GetMemberViewSet.as_view()),
@@ -185,6 +193,24 @@ urlpatterns = [
   	path('eduBBTEndLicense/',      eb.EduEndBBTLicenseViewSet.as_view()),
   	path('eduBBTGetFallenBBs/',    eb.EduGetFallenBBsViewSet.as_view()),
   	path('eduBBTGetTransferSeasons/', eb.EduGetTransferSeasonsViewSet.as_view()),
+  	path('eduBBTGetGGNList/',      eb.EduGetGGNListViewSet.as_view()),
+  	path('eduBBTGetLearners/',     eb.EduGetLearnersViewSet.as_view()),
+  	path('eduBBTStartTeaching/',   eb.EduStartTeachingViewSet.as_view()),
+
+	#BBT Material
+	path('bbtGetMember/',          bbt.BBTGetMemberViewSet.as_view()),
+	path('bbtGetMaterial/',        bbt.BBTGetMaterialViewSet.as_view()),
+	path('bbtFetchFile/',          bbt.BBTFetchFileViewSet.as_view()),
+	path('bbtAdminContent/',       bbt.BBTAdminContentViewSet.as_view()),
+	path('bbtAdminSaveCategory/',  bbt.BBTAdminSaveCategoryViewSet.as_view()),
+	path('bbtAdminSaveMaterial/',  bbt.BBTAdminSaveMaterialViewSet.as_view()),
+	path('bbtAdminActivity/',      bbt.BBTAdminActivityViewSet.as_view()),
+	path('bbtAdminAccess/',        bbt.BBTAdminAccessViewSet.as_view()),
+	path('bbtAdminFindPerson/',    bbt.BBTAdminFindPersonViewSet.as_view()),
+	path('bbtAdminArchiveBTM/',    bbt.BBTAdminArchiveBTMViewSet.as_view()),
+	path('bbtAdminGrant/',         bbt.BBTAdminGrantViewSet.as_view()),
+	path('bbtAdminDecide/',        bbt.BBTAdminDecideViewSet.as_view()),
+	path('bbtAdminRevoke/',        bbt.BBTAdminRevokeViewSet.as_view()),
 
  
 	#Tribe Exam System

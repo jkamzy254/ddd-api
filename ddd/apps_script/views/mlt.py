@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import lit
 
 import json
 import pandas as pd
@@ -16,9 +17,18 @@ import pandas as pd
 
         
 class MLTGetMemberViewSet(APIView):
+    # Sign-in reads the username and password from the POST body. GET, with
+    # them in the web address where logs keep them, still works only until
+    # the app calling mltGetMember/ sends a POST; then delete get().
     def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+        return self.login(request.GET)
+
+    def post(self, request):
+        return self.login(request.data)
+
+    def login(self, source):
+        username = source.get('username')
+        password = source.get('password')
         
         try:
             with connection.cursor() as cursor:
@@ -56,7 +66,7 @@ class MLTFetchFileViewSet(APIView):
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spMLTFetchFile @UID = '{uid}',  @FileID = {id}")
+                cursor.execute("EXEC spMLTFetchFile @UID = %s, @FileID = %s", [uid, lit(id)])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:

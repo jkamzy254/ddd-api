@@ -3,7 +3,7 @@ from apscheduler.triggers.cron import CronTrigger
 from pytz import timezone
 
 from .job import (ct_add_classes, ct_transfer_run_due, ct_close_finished, ev_season_history_add,
-                  hsp_loyalty_refresh, ct_report_reminders)
+                  hsp_loyalty_refresh, ct_report_reminders, ct_attendance_auto_absent)
 
 
 def start():
@@ -83,6 +83,21 @@ def start():
     )
 
     # (The 11:30 pm send of unposted reports to the SMN is gone: the team sends it.)
+
+    # Every hour from 5 am: students absent at their last two classes are
+    # marked Absent for today's class, with their last reason (sql/50). Azure
+    # SQL has no Agent, so it runs here. One worker's run marks; the others
+    # find the procedure's lock taken and skip. A missed hour is not caught up:
+    # the next one does the same work.
+    scheduler.add_job(
+        ct_attendance_auto_absent,
+        CronTrigger(hour='5-23', minute=0, timezone=local_tz),
+        id='ct_attendance_auto_absent',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=900,
+    )
 
     scheduler.start()
 

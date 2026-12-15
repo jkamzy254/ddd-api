@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import text, lit
 
 from django.conf import settings
 import hmac
@@ -20,9 +21,18 @@ from datetime import date, datetime
 
         
 class GetMemberViewSet(APIView):
+    # Sign-in reads the username and password from the POST body. GET, with
+    # them in the web address where logs keep them, still works only until
+    # the app calling eduGetMember/ sends a POST; then delete get().
     def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+        return self.login(request.GET)
+
+    def post(self, request):
+        return self.login(request.data)
+
+    def login(self, source):
+        username = source.get('username')
+        password = source.get('password')
         
         try:
             with connection.cursor() as cursor:
@@ -43,7 +53,7 @@ class HSPGetFoldersViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoGetFolders @User = '{uid}'")
+                cursor.execute("EXEC spEduVideoGetFolders @User = %s", [uid])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -57,7 +67,7 @@ class HSPGetMaterialViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"SELECT * FROM HSPMaterialView ORDER BY Grpid, ID")
+                cursor.execute("SELECT * FROM HSPMaterialView ORDER BY Grpid, ID")
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -71,7 +81,7 @@ class HSPGetLogsViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoGetLogs @User = '{uid}'")
+                cursor.execute("EXEC spEduVideoGetLogs @User = %s", [uid])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -89,7 +99,8 @@ class HSPUpdateLogViewSet(APIView):
             comment = rec.get('comment')
             timestamp = rec.get('timestamp')
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoUpdateLog @User = '{uid}', @VIdeoID = '{videoId}', @Comments = '{comment}', @Timestamp	= {timestamp};")
+                cursor.execute("EXEC spEduVideoUpdateLog @User = %s, @VIdeoID = %s, @Comments = %s, @Timestamp = %s",
+                               [text(uid), text(videoId), text(comment), lit(timestamp)])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -103,7 +114,7 @@ class HSPGetFavesViewSet(APIView):
         uid = request.GET.get("UID")
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoGetFaves @User = '{uid}'")
+                cursor.execute("EXEC spEduVideoGetFaves @User = %s", [uid])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -120,7 +131,8 @@ class HSPUpdateFavesViewSet(APIView):
             videoId = rec.get('videoId')
             comment = rec.get('comment')
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoUpdateFaves @User = '{uid}', @VIdeoID = '{videoId}', @Comments = '{comment}';")
+                cursor.execute("EXEC spEduVideoUpdateFaves @User = %s, @VIdeoID = %s, @Comments = %s",
+                               [text(uid), text(videoId), text(comment)])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -194,10 +206,12 @@ class HSPUpdateAttendanceViewSet(APIView):
             attend = rec.get('Attendance')
             eduid = rec.get('ID')
             edutype = rec.get('Type')
-            reason = "'"+rec.get('Reason').replace("'","''")+"'" if rec.get('Reason') else "NULL"
+            reason = rec.get('Reason') or None
 
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spEduVideoUpdateAttendance @UID = '{uid}',  @Attendance = {attend}, @ID = {eduid},  @Reason ={reason},  @Type ={edutype}")
+                cursor.execute("EXEC spEduVideoUpdateAttendance @UID = %s, @Attendance = %s, @ID = %s, "
+                               "@Reason = %s, @Type = %s",
+                               [text(uid), lit(attend), lit(eduid), text(reason), lit(edutype)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -211,10 +225,10 @@ class HSPExamGroupViewSet(APIView):
         examid = request.GET.get('eid')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""SELECT M.*, E.Score, E.Reason, E.ReportDate 
-                                    FROM MembersGetGroupViewFunction('{uid}') M 
-                                    LEFT JOIN (Select * From HSPExamResultsTable WHERE ExamID = {examid}) E ON E.UID = M.UID ORDER BY GID, Pos, ID
-                               """)
+                cursor.execute("SELECT M.*, E.Score, E.Reason, E.ReportDate "
+                               "FROM MembersGetGroupViewFunction(%s) M "
+                               "LEFT JOIN (Select * From HSPExamResultsTable WHERE ExamID = %s) E ON E.UID = M.UID "
+                               "ORDER BY GID, Pos, ID", [uid, lit(examid)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -228,10 +242,10 @@ class HSPExamMyGroupViewSet(APIView):
         examid = request.GET.get('eid')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"""SELECT M.*, E.Score, E.Reason, E.ReportDate 
-                                    FROM MembersGetMyGroupFunction('{uid}') M 
-                                    LEFT JOIN (Select * From HSPExamResultsTable WHERE ExamID = {examid}) E ON E.UID = M.UID ORDER BY GID, Pos, ID
-                               """)
+                cursor.execute("SELECT M.*, E.Score, E.Reason, E.ReportDate "
+                               "FROM MembersGetMyGroupFunction(%s) M "
+                               "LEFT JOIN (Select * From HSPExamResultsTable WHERE ExamID = %s) E ON E.UID = M.UID "
+                               "ORDER BY GID, Pos, ID", [uid, lit(examid)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -246,12 +260,13 @@ class HSPExamUpdateScoreViewSet(APIView):
         score = data.get('score')
         examid = data.get('examid')
         reporter = data.get('reporter')
-        reason = data.get('reason').replace("'","''")
+        reason = data.get('reason')
 
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"EXEC spHSPExamReportScore @ExamID = {examid}, @UID = '{uid}', @Score = {score}, @Reason = '{reason}', @Reporter = '{reporter}'")
+                cursor.execute("EXEC spHSPExamReportScore @ExamID = %s, @UID = %s, @Score = %s, @Reason = %s, @Reporter = %s",
+                               [lit(examid), text(uid), lit(score), text(reason), text(reporter)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -278,7 +293,7 @@ class HSPFetchFileViewSet(APIView):
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spHSPEduFetchFile @UID = '{uid}',  @FileID = {id}")
+                cursor.execute("EXEC spHSPEduFetchFile @UID = %s, @FileID = %s", [uid, lit(id)])
                 res = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
             return Response(res, status=status.HTTP_200_OK)
         except Exception as e:
@@ -296,7 +311,8 @@ class HSPUploadFileViewSet(APIView):
             filename = rec.get('Filename')
 
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spHSPVideoSubmit @UID = '{uid}',  @FileID = '{fileid}', @FileName = '{filename}'")
+                cursor.execute("EXEC spHSPVideoSubmit @UID = %s, @FileID = %s, @FileName = %s",
+                               [text(uid), text(fileid), text(filename)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -335,10 +351,10 @@ class HSPUpdateCommentViewSet(APIView):
         rec = request.data
         try:
             fileid = rec.get('FileID')
-            feedback = rec.get('Feedback').replace("'","''")
+            feedback = rec.get('Feedback')
 
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spHSPVideoAddFeedback @FileID = '{fileid}', @Feedback = '{feedback}'")
+                cursor.execute("EXEC spHSPVideoAddFeedback @FileID = %s, @Feedback = %s", [text(fileid), text(feedback)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()][0]
 
             return Response(result, status=status.HTTP_200_OK)

@@ -62,6 +62,76 @@ class BBFormAddBBReportViewSet(APIView):
             print(str(e))
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+
+def _first_row(cursor):
+    """First row of the cursor's current result set as a dict, or None if it's empty."""
+    if cursor.description is None:
+        return None
+    columns = [col[0] for col in cursor.description]
+    row = cursor.fetchone()
+    return dict(zip(columns, row)) if row else None
+
+
+class BBFormAddFallenViewSet(APIView):
+    def post(self, request):
+        form = request.data
+        token = decode_jwt(request)
+
+        if not form.get('UID') or not form.get('allReasons'):
+            return Response({'error': 'UID and allReasons are required'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        def text(key):
+            # Missing or empty fields become '' (same as the old `data.x ? ... : ''`)
+            return form.get(key) or ''
+
+        # (stored procedure parameter, value). The parameters are named, so order doesn't matter.
+        params = [
+            ('UID',                  form['UID']),
+            ('BBTID',                token['UID']),
+            ('AllReasons',           form['allReasons']),
+            ('sFaEnvMain',           text('mainReason')),
+            ('ScheduleReasons',      text('schedAllReasons')),
+            ('ScheduleMain',         text('schedMainReason')),
+            ('EnvironmentReasons',   text('famAllReasons')),
+            ('EnvironmentMain',      text('famMainReason')),
+            ('InterestReasons',      text('intAllReasons')),
+            ('DisagreeReasons',      text('disAllReasons')),
+            ('MentalCondition',      text('mental')),
+            ('MigrationType',        text('migration')),
+            ('MigrationReason',      text('migrationReason')),
+            ('WrongIntention',       text('intention')),
+            ('FinancialReasons',     text('finAllReasons')),
+            ('Understanding',        text('understanding')),
+            ('SexialityOrientation', text('sexuality')),
+            ('UnknownData',          text('unkAllReasons')),
+            ('MainReasonDetails',    text('mainReasonElaborated')),
+            ('VisaDuration',         text('investment')),
+            ('Preventable',          text('preventable')),
+            ('PreventHow',           text('howPrevent')),
+        ]
+        sql = 'EXEC dbo.spBBFallenAddReport ' + ', '.join(f'@{name} = %s' for name, _ in params)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(sql, [value for _, value in params])
+
+                # The procedure returns three result sets, in this order
+                report = _first_row(cursor)
+                cursor.nextset()
+                fish = _first_row(cursor)
+                cursor.nextset()
+                bb_data = _first_row(cursor)
+
+            # Same shape the Node version returned, so the frontend needs no changes
+            return Response({'report': report, 'fish': fish, 'bbData': bb_data},
+                            status=status.HTTP_200_OK)
+
+        except Exception as e:
+            print(str(e))
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 class BBFormEditBBReportViewSet(APIView):
     def post(self, request):
         form = request.data

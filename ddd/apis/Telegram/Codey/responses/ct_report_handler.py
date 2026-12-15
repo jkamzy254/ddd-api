@@ -1,5 +1,7 @@
 """
 CT Attendance — class reports in Telegram, for the bot worker (Heroku).
+Codey carries them (it took them over from Centri); Centri's worker imports
+ptb_ct_report_button from here only to answer buttons on reports it sent before.
 
 Two commands and the buttons on the messages they lead to:
 

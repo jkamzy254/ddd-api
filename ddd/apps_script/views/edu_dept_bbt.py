@@ -2,6 +2,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
 from django.db import connection
+from .sql_values import text, lit
 
 import json
 import re
@@ -10,13 +11,15 @@ import pandas as pd
 # Create your views here.
         
 class GetMemberViewSet(APIView):
-    def get(self, request):
-        username = request.GET.get('username')
-        password = request.GET.get('password')
+    # Sign-in takes the username and password in the POST body, never the
+    # web address, so they stay out of server and proxy logs.
+    def post(self, request):
+        username = request.data.get('username')
+        password = request.data.get('password')
         
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBAppsScriptLogin @Username = '{username}', @Password = '{password}'")
+                cursor.execute("EXEC spBBAppsScriptLogin @Username = %s, @Password = %s", [username, password])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             if len(result) == 0:
@@ -91,7 +94,7 @@ class CheckBBTTransferViewSet(APIView):
         fishnum = request.GET.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBCheckBBTTransferDets @BBTID = {bbt}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBCheckBBTTransferDets @BBTID = %s, @FishNum = %s", [lit(bbt), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -106,7 +109,7 @@ class BBTransferBBTViewSet(APIView):
         fishnum = data.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBTransferBBT @BBTID = {bbt}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBTransferBBT @BBTID = %s, @FishNum = %s", [lit(bbt), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -120,7 +123,7 @@ class CheckCTTransferViewSet(APIView):
         fishnum = request.GET.get('FishNum')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBCheckCTTransferDets @Ssn = {ssn}, @FishNum = {fishnum}")
+                cursor.execute("EXEC spBBCheckCTTransferDets @Ssn = %s, @FishNum = %s", [lit(ssn), lit(fishnum)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -136,7 +139,8 @@ class BBTransferCenterViewSet(APIView):
         sft = data.get('SFT')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBTransferCenter @NewSsn = {ssn}, @UID = '{uid}', @SFT = '{sft}'")
+                cursor.execute("EXEC spBBTransferCenter @NewSsn = %s, @UID = %s, @SFT = %s",
+                               [lit(ssn), text(uid), text(sft)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -156,7 +160,8 @@ class UpdateCCTEduViewSet(APIView):
         try:
             with connection.cursor() as cursor:
                 
-                cursor.execute(f"EXEC spBBUpdateCCTEdu @UID = {uid}, @CTCard = '{ctcard}', @CTSched = {ctsched}, @NotProceeding = {proceed}")
+                cursor.execute("EXEC spBBUpdateCCTEdu @UID = %s, @CTCard = %s, @CTSched = %s, @NotProceeding = %s",
+                               [text(uid), text(ctcard), lit(ctsched), lit(proceed)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -304,7 +309,7 @@ class GetBTMListViewSet(APIView):
         btm = request.GET.get('btm')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"SELECT * FROM BTMBBListFunction('{btm}')")
+                cursor.execute("SELECT * FROM BTMBBListFunction(%s)", [btm])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -317,7 +322,7 @@ class GetCurrentCTPerLeafViewSet(APIView):
         season = request.GET.get('season')
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spSheetCurrentCTPerLeaf {season}")
+                cursor.execute("EXEC spSheetCurrentCTPerLeaf %s", [lit(season)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
                 
             return Response(result, status=status.HTTP_200_OK)
@@ -413,7 +418,7 @@ class GetCTAttendanceViewSet(APIView):
         print(ssn)
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"EXEC spBBGetCTAttendance {ssn}")
+                cursor.execute("EXEC spBBGetCTAttendance %s", [lit(ssn)])
                 result = [dict(zip([column[0] for column in cursor.description], record)) for record in cursor.fetchall()]
 
             return Response(result, status=status.HTTP_200_OK)
@@ -476,7 +481,8 @@ class EduGetBTMListViewSet(APIView):
     def get(self, request):
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT ID, Name, StartDate, EndDate, Is_Active FROM BTMListTable ORDER BY ID DESC")
+                # ID, Name, StartDate, EndDate, Is_Active, GGN, GGNName, GGNSince, Learning, Teaching
+                cursor.execute("EXEC spBBGetBTMList")
                 result = fetch_rows(cursor)
 
             return Response(result, status=status.HTTP_200_OK)
@@ -490,6 +496,7 @@ class EduCreateBTMViewSet(APIView):
         user = data.get('User')
         btm_name = (data.get('BTMName') or '').strip()
         btm_start = data.get('BTMStart')     # yyyy-mm-dd
+        ggn = (data.get('GGN') or '').strip() or None   # UID
 
         if not btm_name or not btm_start:
             return Response({'error': 'BTM name and start date are required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -501,8 +508,8 @@ class EduCreateBTMViewSet(APIView):
                     return Response({'error': f'BTM {btm_name} already exists.'}, status=status.HTTP_409_CONFLICT)
 
                 cursor.execute(
-                    "EXEC spEduDeptCreateBTM @User = %s, @Name = %s, @Start = %s",
-                    [user, btm_name, btm_start]
+                    "EXEC spEduDeptCreateBTM @User = %s, @Name = %s, @Start = %s, @GGN = %s",
+                    [user, btm_name, btm_start, ggn]
                 )
                 result = fetch_rows(cursor)
 
@@ -519,9 +526,10 @@ class EduUpdateBTMViewSet(APIView):
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "EXEC spEduDeptUpdateBTM @User = %s, @ID = %s, @Name = %s, @Start = %s, @End = %s",
+                    "EXEC spEduDeptUpdateBTM @User = %s, @ID = %s, @Name = %s, @Start = %s, @End = %s, @GGN = %s",
                     [data.get('User'), data.get('BTMID'), data.get('BTMName'),
-                     data.get('BTMStart'), data.get('BTMEnd') or None]
+                     data.get('BTMStart'), data.get('BTMEnd') or None,
+                     (data.get('GGN') or '').strip() or None]
                 )
                 result = fetch_rows(cursor)
 
@@ -556,15 +564,18 @@ class EduAddBTMMemberViewSet(APIView):
         user = data.get('User')
         uid = data.get('UID')
         btm_id = data.get('BTMID')
+        level = data.get('Level') or 'BTM'   # 'Learning' = material only, cannot teach yet
 
         if not uid or not btm_id:
             return Response({'error': 'UID and BTMID are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if level not in ('BTM', 'Learning'):
+            return Response({'error': 'Level must be BTM or Learning.'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "EXEC spEduDeptAddBTMMember @User = %s, @UID = %s, @BTMID = %s",
-                    [user, uid, int(btm_id)]
+                    "EXEC spEduDeptAddBTMMember @User = %s, @UID = %s, @BTMID = %s, @Level = %s",
+                    [user, uid, int(btm_id), level]
                 )
                 # The procedure returns nothing, so read back the entry it just wrote.
                 cursor.execute("SELECT TOP 1 * FROM BBTLog WHERE UID = %s ORDER BY StartDate DESC, ID DESC", [uid])
@@ -791,6 +802,55 @@ class EduGetTransferSeasonsViewSet(APIView):
         try:
             with connection.cursor() as cursor:
                 cursor.execute("EXEC spBBGetTransferSeasons")
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+# --- GGN + Learning (BTM_GGN_and_Learning.sql) --------------------------------------
+
+class EduGetGGNListViewSet(APIView):
+    """spBBGetGGNList: members who can lead a BTM (TGWPositionLog TID 3, PID >= 200)."""
+
+    def get(self, request):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBGetGGNList")
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class EduGetLearnersViewSet(APIView):
+    """spBBGetLearners: open 'Learning' records (UID, StartDate, BTMID, BTMNo)."""
+
+    def get(self, request):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBGetLearners")
+                result = fetch_rows(cursor)
+
+            return Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class EduStartTeachingViewSet(APIView):
+    """spBBStartTeaching: every 'Learning' member of one BTM moves to 'BTM' (can teach)."""
+
+    def post(self, request):
+        data = request.data
+        btm_id = str(data.get('BTMID') or '')
+        if not btm_id.isdigit():
+            return Response({'error': 'BTMID is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("EXEC spBBStartTeaching @User = %s, @BTMID = %s", [data.get('User'), int(btm_id)])
                 result = fetch_rows(cursor)
 
             return Response(result, status=status.HTTP_200_OK)

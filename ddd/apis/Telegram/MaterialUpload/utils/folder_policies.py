@@ -18,7 +18,8 @@ Convention (one row per Livid folder, keyed by LinkID):
                       MLT folders work this way.
     No row at all  -> no policy; a new upload keeps Livid's default (private).
 
-Reads are cached for a few minutes so the bot doesn't hit SQL Server on
+Parameters use Django's %s placeholders (the cursor is Django's, which does
+not take pyodbc's ?). Reads are cached for a few minutes so the bot doesn't hit SQL Server on
 every upload; call invalidate_cache() after editing rows out-of-band.
 Connection settings come from .env via bot_db.build_conn_str().
 """
@@ -64,8 +65,8 @@ def fetch_policy(folder_id: str) -> Optional[FolderPolicy]:
     was ever duplicated). Use get_policy() from async code."""
     with connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT TOP 1 Name, Password FROM {TABLE} WHERE LinkID = ? ORDER BY ID DESC",
-            folder_id,
+            f"SELECT TOP 1 Name, Password FROM {TABLE} WHERE LinkID = %s ORDER BY ID DESC",
+            [folder_id],
         )
         row = cursor.fetchone()
         if row is None:
@@ -77,14 +78,14 @@ def upsert_policy(folder_id: str, name: str, password: Optional[str]) -> str:
     """Blocking insert-or-update by LinkID. Returns 'inserted' or 'updated'."""
     with connection.cursor() as cursor:
         cursor.execute(
-            "UPDATE %s SET Name = %s, Password = %s WHERE LinkID = %s", 
-            [TABLE, name, password, folder_id]
+            f"UPDATE {TABLE} SET Name = %s, Password = %s WHERE LinkID = %s",
+            [name, password, folder_id]
         )
         action = "updated"
         if cursor.rowcount == 0:
             cursor.execute(
-                "INSERT INTO %s (Name, LinkID, Password) VALUES (%s, %s, %s)",
-                [TABLE, name, folder_id, password]
+                f"INSERT INTO {TABLE} (Name, LinkID, Password) VALUES (%s, %s, %s)",
+                [name, folder_id, password]
             )
             action = "inserted"
         return action
@@ -93,7 +94,7 @@ def upsert_policy(folder_id: str, name: str, password: Optional[str]) -> str:
 def delete_policy(folder_id: str) -> int:
     """Blocking delete by LinkID. Returns rows removed."""
     with connection.cursor() as cursor:
-        cursor.execute(f"DELETE FROM {TABLE} WHERE LinkID = ?", folder_id)
+        cursor.execute(f"DELETE FROM {TABLE} WHERE LinkID = %s", [folder_id])
         return cursor.rowcount
 
 

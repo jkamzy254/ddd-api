@@ -9,11 +9,13 @@ to the constructor (session_store.load_token() is the usual source).
 
 from __future__ import annotations
 
+import re
 import html
 import time
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
@@ -55,6 +57,9 @@ DEFAULT_APPEARANCE = {
 # cursor, so folders of any size come back whole.
 PAGE_LIMIT = 100
 
+# Livid's web app cuts folder names to 128 characters.
+FOLDER_NAME_MAX = 128
+
 
 def _videos_page(body: dict) -> tuple[list, Optional[str]]:
     """(items, next_cursor) for GET /v1/videos/previews."""
@@ -75,6 +80,40 @@ def _by_name(folders: list[dict]) -> list[dict]:
     return sorted(folders, key=lambda f: (f.get("name") or "").lower())
 
 
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+_LEADING_DIGITS = re.compile(r"\s*(\d+)")
+
+
+def title_date(title: str) -> Optional[datetime]:
+    """The date a title starts with, if any: '430609 BBT Gathering' ->
+    2026-06-09. The two-digit year counts from 1984 (43 -> 2026).
+
+    Also accepts the 7-digit typo with an extra 0 after the year, as in
+    '4301005 Monday Morning Education' (-> 431005). Anything that isn't a real
+    date gives None."""
+    m = _LEADING_DIGITS.match(title or "")
+    if not m:
+        return None
+    digits = m.group(1)
+    if len(digits) == 7 and digits[2] == "0":
+        digits = digits[:2] + digits[3:]
+    if len(digits) != 6:
+        return None
+    try:
+        return datetime(1983 + int(digits[:2]), int(digits[2:4]), int(digits[4:]), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _parse_iso(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 @dataclass
 class VideoPreview:
     id: str
@@ -82,6 +121,14 @@ class VideoPreview:
     slug: str
     folder_id: Optional[str]
     is_encoded: bool
+    uploaded_at: Optional[datetime] = None
+
+    @property
+    def sort_date(self) -> datetime:
+        """The date lists are ordered by: the date in the title when there is
+        one (bulk-uploaded videos' upload dates don't follow when they were
+        recorded), else when the video was uploaded to Livid."""
+        return title_date(self.title) or self.uploaded_at or _EPOCH
 
     @classmethod
     def from_json(cls, d: dict) -> "VideoPreview":
@@ -92,6 +139,7 @@ class VideoPreview:
             slug=d["slug"],
             folder_id=d.get("folderId"),
             is_encoded=bool(asset.get("moderationStatus") or asset.get("length")),
+            uploaded_at=_parse_iso(d.get("createdAt") or d.get("uploadedAt")),
         )
 
 
@@ -181,17 +229,59 @@ class AsyncLividClient:
         raise_for_status(r)
         return {k: int(v or 0) for k, v in (r.json() or {}).items()}
 
+    # ---------- folders: write ----------
+    # From the web app's own code (Dec 2026): its "New folder" button sends
+    # POST /v1/folders {name, parentFolderId}, and its delete button sends
+    # POST /v1/folders/delete {areAllFoldersSelected, currentFolderId, ids}.
+
+    async def create_folder(self, name: str, parent_folder_id: Optional[str]) -> dict:
+        """Create a folder under parent_folder_id (None = top level) and return
+        it ({"id", "name", ...}). Livid does not stop duplicate names, so check
+        the parent's subfolders first (see main.py)."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("A folder needs a name.")
+        if len(name) > FOLDER_NAME_MAX:
+            raise ValueError(f"Folder names can be at most {FOLDER_NAME_MAX} characters.")
+        r = await self.client.post(
+            f"{API_BASE}/v1/folders", json={"name": name, "parentFolderId": parent_folder_id}
+        )
+        raise_for_status(r)
+        data = r.json() or {}
+        # Accept either {"id": ...} or {"folder": {"id": ...}}.
+        folder = data.get("folder") if isinstance(data.get("folder"), dict) else data
+        if not folder.get("id"):
+            raise RuntimeError(f"Livid didn't return the new folder's id: {data}")
+        return folder
+
+    async def delete_folder(self, folder_id: str, parent_folder_id: Optional[str]) -> dict:
+        """Delete ONE folder (and anything in it). areAllFoldersSelected is
+        always False: True would delete every folder in the parent. Not wired
+        to any bot button; used for clean-up."""
+        if not folder_id:
+            raise ValueError("folder_id is required")
+        r = await self.client.post(
+            f"{API_BASE}/v1/folders/delete",
+            json={"areAllFoldersSelected": False, "currentFolderId": parent_folder_id, "ids": [folder_id]},
+        )
+        raise_for_status(r)
+        return r.json() if r.content else {}
+
     # ---------- videos: read ----------
 
     async def list_videos(self, folder_id: str) -> list[VideoPreview]:
-        """Every video in the folder -- all pages, not just the API's first 25."""
+        """Every video in the folder -- all pages, not just the API's first 25 --
+        newest first by VideoPreview.sort_date (title date, else upload date).
+        Videos with the same date put the later upload first, then go A-Z."""
         raw, _ = await self._paged_get(
             "/v1/videos/previews",
-            {"folderId": folder_id, "orderByField": "title", "orderByDirection": "asc"},
+            {"folderId": folder_id, "orderByField": "createdAt", "orderByDirection": "desc"},
             _videos_page,
         )
-        videos = [VideoPreview.from_json(v) for v in raw]
-        return sorted(videos, key=lambda v: v.title.lower())
+        videos = sorted((VideoPreview.from_json(v) for v in raw), key=lambda v: v.title.lower())
+        # Stable sort: the A-Z order above survives among exact ties.
+        videos.sort(key=lambda v: (v.sort_date, v.uploaded_at or _EPOCH), reverse=True)
+        return videos
 
     async def find_video(self, folder_id: str, video_id: str) -> Optional[VideoPreview]:
         for v in await self.list_videos(folder_id):

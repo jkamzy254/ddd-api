@@ -11,7 +11,10 @@ This file is just the Telegram wiring -- menus, handlers, and the upload
 orchestration. The pieces it builds on live in sibling modules:
 
     livid_async_client.py  -- the async Livid API client + constants
-    bot_db.py              -- the SQL Server 'Download' stored-proc call
+    mat_db.py              -- the unified material tables: who you are, what
+                              you may manage, saving (sql/06_bot.sql)
+    bot_db.py              -- the old HSP-only save, used until those tables
+                              are installed
     session_store.py       -- loads (and decrypts) the Livid session token
 
 Run it with:  python livid_telegram_bot.py
@@ -25,6 +28,7 @@ import logging
 from functools import wraps
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -45,9 +49,13 @@ from utils.livid_async_client import (
     DEFAULT_APPEARANCE,
     build_embed_snippet,
     API_BASE,
+    FOLDER_NAME_MAX,
+    title_date,
+    _parse_iso,
 )
 from utils.bot_db import run_video_upload_proc
 from utils import folder_policies
+from utils import mat_db
 
 # Load this project's .env regardless of the working directory (so the bot
 # works when launched from a Django management command in another package).
@@ -60,9 +68,17 @@ API_ID = int(os.environ.get("TELEGRAM_API_ID", 0))
 API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
 BOT_TOKEN = os.environ.get("TELEGRAM_LIVID_BOT", "")
 
+# Database categories before the Mat tables are installed (HSP only). Once they
+# are, the folder decides where material goes and its categories come from SQL.
 CATEGORIES = ["Friday Verse Session", "Main Lesson", "Others", "Podcast", "Speech Prep"]
+# dbo.today() and the old apps date material in Sydney time.
+LOCAL_TZ = ZoneInfo("Australia/Sydney")
 PAGE_SIZE = 8  # folder/video buttons per page (Telegram caps inline keyboards)
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+# Callback data of the buttons that add or change material in the current
+# folder (see _manage_here). Embed is one: it can make a private video unlisted.
+MANAGE_BUTTONS = ("savehere:", "isreplace:", "replacevideo:", "mkfolder", "output:",
+                  "dbcat:", "mcat:", "act:rename", "act:privacy", "priv:")
 
 # --- Global State ---
 # One session per user, keyed by Telegram user id. Two kinds share this dict:
@@ -161,6 +177,131 @@ def _guard(handler):
     return wrapper
 
 
+# ---------- who may do what (the Mat tables) ----------
+#
+# Once sql/01-06 are installed, the bot is for people who manage material:
+#   - it must know who you are: a Telegram account linked with /link, or one
+#     approved in Codey's TelegramID table (spMatBotUser);
+#   - anyone it knows may browse folders;
+#   - uploading, saving to the database, embed, rename, privacy and new folders
+#     need manage rights on that folder's collection (fnMatCanManage). IT admins
+#     (TID 8, PID 200+) may do everything.
+# Before then, the bot works as it always has.
+
+def _not_known_text(telegram_id: int, source: Optional[str]) -> str:
+    if source == "Blocked":
+        return "🔒 This Telegram account has been blocked from this bot. Ask an IT admin."
+    return (
+        "🔒 This bot is for people who manage material, and it doesn't know who "
+        "you are yet.\n\nRegister with Codey, or ask an IT admin to link your "
+        f"account. Your Telegram ID is <code>{telegram_id}</code>."
+    )
+
+
+async def _identify(event) -> tuple[bool, Optional[str]]:
+    """(allowed, uid). Before the Mat tables are installed: (True, None)."""
+    if not await mat_db.installed():
+        return True, None
+    try:
+        user = await mat_db.bot_user(event.sender_id)
+    except Exception as exc:
+        log.exception("bot_user failed")
+        await event.respond(f"⚠️ Couldn't check who you are: {exc}")
+        return False, None
+    if user.uid:
+        return True, user.uid
+    await event.respond(_not_known_text(event.sender_id, user.source), parse_mode="html")
+    return False, None
+
+
+def _push_folder(session: dict, folder_id: str, name: str) -> None:
+    """Enter a folder. session['names'] runs beside session['stack'] so the
+    folder's place can be recorded in the Mat tables (parents first)."""
+    session.setdefault("stack", []).append(folder_id)
+    names = session.setdefault("names", [])
+    del names[len(session["stack"]) - 1:]
+    names.append(name or folder_id)
+
+
+def _pop_folder(session: dict) -> None:
+    if session.get("stack"):
+        session["stack"].pop()
+    names = session.get("names") or []
+    del names[len(session.get("stack") or []):]
+
+
+async def _manage_here(event, session: dict) -> tuple[bool, Optional[mat_db.SaveTarget]]:
+    """May this person add or change material in the folder they are in
+    (session['stack'][-1])? Says why not when they may not. Returns
+    (allowed, the folder's save target -- None before the Mat tables)."""
+    if not await mat_db.installed():
+        return True, None
+    stack = session.get("stack") or []
+    if not stack:
+        await event.respond("Open a folder first.")
+        return False, None
+    try:
+        user = await mat_db.bot_user(event.sender_id)
+        if not user.uid:
+            await event.respond(_not_known_text(event.sender_id, user.source), parse_mode="html")
+            return False, None
+        session["uid"] = user.uid
+        await mat_db.ensure_chain(stack, session.get("names") or [])
+        target = await mat_db.save_target(stack[-1], user.uid)
+    except Exception as exc:
+        log.exception("permission check failed")
+        await event.respond(f"⚠️ Couldn't check your permissions: {exc}")
+        return False, None
+    if target is None or not target.can_manage:
+        where = target.collection_path if target else "this folder"
+        await event.respond(f"🔒 You can't add or change material in {where}.")
+        return False, target
+    return True, target
+
+
+def _material_date(title: str, created_at: Optional[str]):
+    """The date the material is filed under: the date in the title (YYMMDD),
+    else the day it was uploaded to Livid, in Sydney time; None = today."""
+    when = title_date(title)
+    if when:
+        return when.date()
+    uploaded = _parse_iso(created_at)
+    return uploaded.astimezone(LOCAL_TZ).date() if uploaded else None
+
+
+async def _mat_save(event, session: dict, target: mat_db.SaveTarget, category_id: Optional[int]) -> None:
+    """Save the selected video through spMatSaveItem: into the Mat tables, and
+    into the old app's table where the folder belongs to one (BBT, BTM n,
+    HSP Edu, MLT n)."""
+    client = get_client()
+    try:
+        detail = await client.get_video(session["video_id"])
+        name = detail.get("title") or session["title"]
+        link_id = detail.get("slug") or session["slug"]
+        created_at = detail.get("createdAt")
+    except SessionExpiredError:
+        raise
+    except Exception:
+        name, link_id, created_at = session["title"], session["slug"], None
+
+    await event.edit(f"💾 Saving '{name}'...")
+    try:
+        res = await mat_db.save_item(
+            session["uid"], target.collection_id, category_id, name, link_id,
+            session["video_id"], _material_date(name, created_at),
+        )
+    except Exception as exc:
+        log.exception("spMatSaveItem failed")
+        await event.edit(f"⚠️ Database save failed: {exc}", buttons=_action_buttons(session))
+        return
+    lines = [("✅ " if res.ok else "⚠️ ") + res.message]
+    if res.ok:
+        lines += [f"• Name: {name}", f"• LinkID: {link_id}"]
+        if res.legacy_table:
+            lines.append(f"• Also in: {res.legacy_table} (ID {res.legacy_id})")
+    await event.edit("\n".join(lines), buttons=_action_buttons(session))
+
+
 # ---------- menus ----------
 
 def _pagination_row(page: int, pages: int, prefix: str) -> Optional[list]:
@@ -245,7 +386,9 @@ async def _folder_menu(
         rows.append(page_row)
 
     if folder_id is not None:
-        rows.append([Button.inline("⬅️ Back", data=b"back")])
+        # New folders go inside the folder being shown (never at the top level).
+        rows.append([Button.inline("➕ New folder", data=b"mkfolder"),
+                     Button.inline("⬅️ Back", data=b"back")])
 
     text = header
     if mode == "browse" and folder_id is not None and not folders and not video_count:
@@ -336,6 +479,72 @@ def _action_buttons(session: Optional[dict] = None) -> list:
 def _action_text(session: dict) -> str:
     title = session.get("title") or "this video"
     return f"🎬 {title}\n\nWhat would you like to do?"
+
+
+async def _create_folder_from_text(event, session: dict, text: str) -> None:
+    """The reply to '➕ New folder': create the folder in Livid inside the
+    folder the user was looking at, then open it. A bad name (empty, too long,
+    or already used in that folder) asks again; Cancel goes back."""
+    client = get_client()
+    parent_id = session.get("newfolder_parent")
+    cancel = [[Button.inline("⬅️ Cancel", b"mkcancel")]]
+    if not parent_id:
+        session.pop("awaiting", None)
+        return
+
+    name = " ".join(text.split())  # one line, single spaces
+    if len(name) > FOLDER_NAME_MAX:
+        session["awaiting"] = "newfolder"
+        await event.reply(
+            f"⚠️ That name is {len(name)} characters; the most Livid allows is "
+            f"{FOLDER_NAME_MAX}. Send a shorter one.", buttons=cancel)
+        return
+
+    detail = await client.get_folder(parent_id)
+    parent_name = detail["folder"].get("name", "this folder")
+    # Livid itself allows duplicates, but two folders with one name in the same
+    # place are confusing (and the Mat tables merge them into one collection).
+    clash = next((f for f in detail["childFolders"]["folders"]
+                  if (f.get("name") or "").strip().lower() == name.lower()), None)
+    if clash:
+        session["awaiting"] = "newfolder"
+        await event.reply(
+            f"⚠️ '{parent_name}' already has a folder called '{clash['name']}'. "
+            "Send a different name.", buttons=cancel)
+        return
+
+    try:
+        folder = await client.create_folder(name, parent_id)
+    except SessionExpiredError:
+        raise
+    except Exception as exc:
+        log.exception("create_folder failed")
+        await event.reply(f"⚠️ Couldn't create the folder: {exc}", buttons=cancel)
+        session["awaiting"] = "newfolder"
+        return
+
+    log.info("Telegram user %s created Livid folder %s '%s' in %s",
+             event.sender_id, folder["id"], name, parent_id)
+    session.pop("newfolder_parent", None)
+    _push_folder(session, folder["id"], folder.get("name") or name)
+    session["folder_page"] = 0
+
+    # Record it in the Mat tables now, and say where its material will go.
+    where = ""
+    if await mat_db.installed() and session.get("uid"):
+        try:
+            await mat_db.ensure_chain(session["stack"], session["names"])
+            target = await mat_db.save_target(folder["id"], session["uid"], fresh=True)
+            if target:
+                where = f"\n📚 Material saved from here goes to {target.place}."
+        except Exception:
+            log.exception("recording new folder %s failed", folder["id"])
+            where = "\n⚠️ Not recorded in the material tables yet; that happens the first time it's used."
+
+    text, buttons = await _folder_menu(folder["id"], client, mode=session.get("mode", "upload"),
+                                       session=session, videos=[])
+    await event.reply(f"✅ Created '{folder.get('name') or name}' in '{parent_name}'.{where}\n\n{text}",
+                      buttons=buttons)
 
 
 async def _target_folder_chosen(event, folder_id: str, upload: dict) -> None:
@@ -577,8 +786,88 @@ async def start(event):
         "downloading it locally.\n\n"
         "/browse — open the folder tree to find an existing video and grab its "
         "embed code, save it to the database, rename it, or change its privacy.\n"
-        "/reload — re-read the Livid session token after running auth.py."
+        "➕ New folder — in any folder menu, makes a subfolder there.\n"
+        "/whoami — who the bot thinks you are.\n"
+        "/reload — re-read the Livid session token after running auth.py.\n\n"
+        "IT admins: /link <telegram id> <UID> and /unlink <telegram id>."
     )
+
+
+async def whoami(event):
+    """Your Telegram ID, and the UID the bot knows you by (if any)."""
+    tg = event.sender_id
+    if not await mat_db.installed():
+        await event.respond(f"Your Telegram ID is <code>{tg}</code>. (The material tables "
+                            "aren't installed yet, so the bot doesn't check who you are.)",
+                            parse_mode="html")
+        return
+    try:
+        user = await mat_db.bot_user(tg, fresh=True)
+    except Exception as exc:
+        await event.respond(f"⚠️ Couldn't check: {exc}")
+        return
+    if not user.uid:
+        await event.respond(_not_known_text(tg, user.source), parse_mode="html")
+        return
+    how = {"Linked": "linked by an IT admin", "Codey": "your Codey registration"}.get(user.source, user.source)
+    text = (f"You are {html.escape(user.name or '(no name on file)')}, UID <code>{html.escape(user.uid)}</code>, "
+            f"known through {how}.\nYour Telegram ID is <code>{tg}</code>.")
+    if user.is_it_admin:
+        text += "\nYou are an IT admin: you can manage every folder."
+    await event.respond(text, parse_mode="html")
+
+
+async def _admin_uid(event) -> Optional[str]:
+    """The sender's UID if they are an IT admin; otherwise says why not."""
+    if not await mat_db.installed():
+        await event.respond("The material tables aren't installed yet.")
+        return None
+    user = await mat_db.bot_user(event.sender_id, fresh=True)
+    if not (user.uid and user.is_it_admin):
+        await event.respond("🔒 Only IT admins can link Telegram accounts.")
+        return None
+    return user.uid
+
+
+async def link_user(event):
+    """/link <telegram id> <UID> [note] -- IT admins only."""
+    parts = event.raw_text.split(maxsplit=3)
+    if len(parts) < 3 or not parts[1].lstrip("-").isdigit():
+        await event.respond("Use: /link <telegram id> <UID> [note]\n"
+                            "The person can find their Telegram ID with /whoami.")
+        return
+    actor = await _admin_uid(event)
+    if not actor:
+        return
+    try:
+        ok, res = await mat_db.link_telegram(actor, int(parts[1]), parts[2],
+                                             note=parts[3] if len(parts) > 3 else None)
+    except Exception as exc:
+        log.exception("link failed")
+        await event.respond(f"⚠️ Couldn't link: {exc}")
+        return
+    await event.respond(("✅ " if ok else "⚠️ ") + res)
+
+
+async def unlink_user(event):
+    """/unlink <telegram id> -- IT admins only. Also shuts out an account Codey
+    knows, until it is linked again."""
+    parts = event.raw_text.split()
+    if len(parts) != 2 or not parts[1].lstrip("-").isdigit():
+        await event.respond("Use: /unlink <telegram id>")
+        return
+    actor = await _admin_uid(event)
+    if not actor:
+        return
+    tg = int(parts[1])
+    try:
+        current = await mat_db.bot_user(tg, fresh=True)
+        ok, res = await mat_db.link_telegram(actor, tg, current.uid, active=False)
+    except Exception as exc:
+        log.exception("unlink failed")
+        await event.respond(f"⚠️ Couldn't unlink: {exc}")
+        return
+    await event.respond(("✅ " if ok else "⚠️ ") + res)
 
 
 @_guard
@@ -586,12 +875,15 @@ async def browse(event):
     """Browse existing videos without uploading anything: walk the folder tree,
     list a folder's videos, pick one, and use the same action menu an upload
     ends on."""
+    allowed, uid = await _identify(event)
+    if not allowed:
+        return
     try:
         client = get_client()
     except Exception as exc:
         await event.reply(f"⚠️ {exc}")
         return
-    user_sessions[event.sender_id] = {"mode": "browse", "stack": []}
+    user_sessions[event.sender_id] = {"mode": "browse", "stack": [], "names": [], "uid": uid}
     status = await event.reply("🔄 Fetching folders...")
     text, buttons = await _folder_menu(None, client, mode="browse")
     await status.edit(text, buttons=buttons)
@@ -624,7 +916,11 @@ async def handle_incoming_file(event):
     # Pick the title/name: prefer a caption typed on the message (so you can
     # name a video just by captioning it), then the real file name, then a
     # generic fallback. Videos sent via Telegram usually carry no file name.
-    caption = (message.message or "").strip().replace("/", "-").replace("\\", "-")
+    # Only the caption's first non-empty line names the video: the rest is
+    # usually notes ("• fixed subtitles"), and a title or fileName with line
+    # breaks makes Livid's POST /v1/videos fail with a 500.
+    first_line = next((l for l in (message.message or "").splitlines() if l.strip()), "")
+    caption = " ".join(first_line.split()).replace("/", "-").replace("\\", "-")
     if caption:
         title = Path(caption).stem if caption.lower().endswith(VIDEO_EXTS) else caption
     elif message.file.name:
@@ -635,6 +931,10 @@ async def handle_incoming_file(event):
     ext = Path(actual_name).suffix or ".mp4"
     file_name = f"{title}{ext}"
 
+    allowed, uid = await _identify(event)
+    if not allowed:
+        return
+
     user_sessions[event.sender_id] = {
         "mode": "upload",
         "media": message.media,
@@ -643,6 +943,8 @@ async def handle_incoming_file(event):
         "file_name": file_name,
         "title": title,
         "stack": [],
+        "names": [],
+        "uid": uid,
     }
 
     try:
@@ -660,8 +962,16 @@ async def handle_text_input(event):
     """Captures the free-text replies for the Rename / Password flows."""
     user_id = event.sender_id
     session = user_sessions.get(user_id)
-    if not session or not session.get("awaiting") or not session.get("video_id"):
+    if not session or not session.get("awaiting"):
         return  # not waiting on anything -- ignore
+
+    if session["awaiting"] == "newfolder":
+        session.pop("awaiting")
+        await _create_folder_from_text(event, session, event.raw_text.strip())
+        return
+
+    if not session.get("video_id"):
+        return
 
     awaiting = session.pop("awaiting")
     text = event.raw_text.strip()
@@ -707,8 +1017,44 @@ async def folder_callback(event):
     data = event.data.decode('utf-8')
     client = get_client()
 
+    # Pressing any other button abandons a pending '➕ New folder' prompt, so a
+    # later message isn't taken as a folder name for a folder left behind.
+    if upload.get("awaiting") == "newfolder" and data != "mkfolder":
+        upload.pop("awaiting", None)
+        upload.pop("newfolder_parent", None)
+
+    # Buttons that add or change material in the current folder need manage
+    # rights there (once the Mat tables are installed). `target` is that
+    # folder's save target for the Database buttons below.
+    target: Optional[mat_db.SaveTarget] = None
+    if data.startswith(MANAGE_BUTTONS):
+        allowed, target = await _manage_here(event, upload)
+        if not allowed:
+            return
+
     if data == "noop":
         return  # page counter button -- already answered above
+
+    elif data == "mkfolder":
+        parent = upload["stack"][-1] if upload.get("stack") else None
+        if parent is None:
+            await event.edit("Open a folder first; new folders go inside it.")
+            return
+        detail = await client.get_folder(parent)
+        upload["awaiting"] = "newfolder"
+        upload["newfolder_parent"] = parent
+        await event.edit(
+            f"📁 Send me the name of the new folder to create inside "
+            f"'{detail['folder'].get('name', 'this folder')}'.",
+            buttons=[[Button.inline("⬅️ Cancel", b"mkcancel")]],
+        )
+
+    elif data == "mkcancel":
+        current = upload["stack"][-1] if upload.get("stack") else None
+        text, buttons = await _folder_menu(
+            current, client, page=upload.get("folder_page", 0), mode=mode, session=upload
+        )
+        await event.edit(text, buttons=buttons)
 
     elif data.startswith("nav:"):
         folder_id = data.split(":", 1)[1]
@@ -716,7 +1062,7 @@ async def folder_callback(event):
         # _count.childFolders is still accurate; _count.videos is always 0 now,
         # so videos are counted by listing them.
         is_leaf = not detail["childFolders"]["folders"]
-        upload["stack"].append(folder_id)
+        _push_folder(upload, folder_id, detail["folder"].get("name"))
         upload["folder_page"] = 0  # entering a new level starts at page 1
 
         if mode == "browse":
@@ -733,14 +1079,18 @@ async def folder_callback(event):
                 )
                 await event.edit(text, buttons=buttons)
         elif is_leaf:
+            # Picking a folder without subfolders picks it as the upload target.
+            allowed, _ = await _manage_here(event, upload)
+            if not allowed:
+                _pop_folder(upload)  # stay where the menu on screen is
+                return
             await _target_folder_chosen(event, folder_id, upload)
         else:
             text, buttons = await _folder_menu(folder_id, client, mode=mode, detail=detail)
             await event.edit(text, buttons=buttons)
 
     elif data == "back":
-        if upload["stack"]:
-            upload["stack"].pop()
+        _pop_folder(upload)
         upload["folder_page"] = 0
         parent = upload["stack"][-1] if upload["stack"] else None
         text, buttons = await _folder_menu(parent, client, mode=mode, session=upload)
@@ -839,10 +1189,39 @@ async def folder_callback(event):
         snippet = build_embed_snippet(upload["slug"], upload["title"])
         await event.respond(f"<pre>{html.escape(snippet)}</pre>", parse_mode='html')
 
+    elif data == "output:download" and target is not None:
+        # The Mat tables: the folder decides where the material goes. A folder
+        # that stands for a category (Gathering) saves straight away; otherwise
+        # pick one of the categories that place uses.
+        if target.category_id or not target.needs_category:
+            await _mat_save(event, upload, target, target.category_id)
+            return
+        try:
+            cats = await mat_db.categories_for(target.collection_id)
+        except Exception as exc:
+            log.exception("categories_for failed")
+            await event.edit(f"⚠️ Couldn't load the categories: {exc}", buttons=_action_buttons(upload))
+            return
+        rows = [[Button.inline(n, f"mcat:{i}".encode('utf-8'))] for i, n in cats]
+        rows.append([Button.inline("⬅️ Back", b"act:menu")])
+        await event.edit(f"📥 Save to {target.collection_path} under which category?", buttons=rows)
+
+    elif data.startswith("mcat:"):
+        if target is None:
+            await event.edit("The material tables aren't available right now. Try 🗂 Database again.",
+                             buttons=_action_buttons(upload))
+            return
+        await _mat_save(event, upload, target, int(data.split(":", 1)[1]))
+
     elif data == "output:download":
         rows = [[Button.inline(c, f"dbcat:{i}".encode('utf-8'))] for i, c in enumerate(CATEGORIES)]
         rows.append([Button.inline("⬅️ Back", b"act:menu")])
         await event.edit("📥 Save to the database under which category?", buttons=rows)
+
+    elif data.startswith("dbcat:") and target is not None:
+        # A button from before the Mat tables were installed.
+        await event.edit("Saving works differently now. Press 🗂 Database again.",
+                         buttons=_action_buttons(upload))
 
     elif data.startswith("dbcat:"):
         idx = int(data.split(":", 1)[1])
@@ -926,6 +1305,9 @@ def build_bot() -> TelegramClient:
     bot.add_event_handler(start, events.NewMessage(pattern='/start'))
     bot.add_event_handler(browse, events.NewMessage(pattern='/browse'))
     bot.add_event_handler(reload_session, events.NewMessage(pattern='/reload'))
+    bot.add_event_handler(whoami, events.NewMessage(pattern=r'^/whoami(?:@\w+)?$'))
+    bot.add_event_handler(link_user, events.NewMessage(pattern=r'^/link(?:@\w+)?(?:\s|$)'))
+    bot.add_event_handler(unlink_user, events.NewMessage(pattern=r'^/unlink(?:@\w+)?(?:\s|$)'))
     bot.add_event_handler(handle_incoming_file, events.NewMessage(func=lambda e: e.video or e.document))
     bot.add_event_handler(handle_text_input, events.NewMessage(
         func=lambda e: bool(e.raw_text) and not e.raw_text.startswith('/') and not (e.video or e.document)))

@@ -5,13 +5,14 @@ import os
 load_dotenv(find_dotenv())
 
 from .responses import Responses as R
+from .responses.sqlcodes import SQLCodes
 import warnings
 import logging
 import re
 import html
 import traceback
 
-from telegram import ForceReply, Update, Bot, ReplyKeyboardMarkup
+from telegram import ForceReply, Update, Bot, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from .responses.regrouping_handler import ptb_church_regrp_button
@@ -46,14 +47,13 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 
-async def handle_message(update, context):
-    warnings.filterwarnings('ignore')
-    id = update.message.chat.id
-    tname = str(update.effective_chat.first_name)
-    text = str(update.message.text)
-    print(f'[{tname}/{id}] {text}')
-    # response = R.bot_responses(id,tname,text)
-    response = await asyncio.get_event_loop().run_in_executor(None, R.bot_responses, id, tname, text)
+async def run_blocking(func, *args):
+    """Run slow database code in a worker thread, so the bot keeps answering other users meanwhile."""
+    return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+
+
+async def send_response(message, context, response):
+    """Send a bot_responses() reply to the chat that `message` belongs to."""
     if isinstance(response, list):
         print(response)
         response, new_message, recipient_id = response
@@ -78,10 +78,10 @@ async def handle_message(update, context):
                 replacements += [('<u>',''),('</u>','')]
             for old, new in replacements:
                 response = response.replace(old, new)
-            await update.message.reply_text(response, parse_mode=pm)
+            await message.reply_text(response, parse_mode=pm)
         else:
             print('Using HTML')
-            await update.message.reply_text(response, parse_mode='HTML')
+            await message.reply_text(response, parse_mode='HTML')
 
     elif len(response) <= 49152:
         print('Splitting message into chunks of 4096 characters due to Telegram limit')
@@ -90,9 +90,65 @@ async def handle_message(update, context):
         for i in range(0, len(response), 4096):
             chunk = response[i:i+4096]
             if chunk:
-                await update.message.reply_text(f'<pre>{chunk}</pre>', parse_mode='HTML')
+                await message.reply_text(f'<pre>{chunk}</pre>', parse_mode='HTML')
     else:
-        await update.message.reply_text("Maximum character limit (49152) exceeded", parse_mode='HTML')
+        await message.reply_text("Maximum character limit (49152) exceeded", parse_mode='HTML')
+
+
+async def send_season_picker(message, original_text):
+    """Ask which season to use: one button per active season. Pressing one runs the command for that season."""
+    seasons = await run_blocking(SQLCodes.active_seasons)
+    if not seasons:
+        await message.reply_text("There are no active seasons right now.")
+        return
+
+    buttons = []
+    for sid, name in seasons:
+        data = f"season|{sid}|{original_text}"
+        if len(data.encode('utf-8')) > 64:   # Telegram's limit for button data
+            await message.reply_text("That command is too long to use with the season buttons.")
+            return
+        buttons.append([InlineKeyboardButton(name, callback_data=data)])   # one button per row
+
+    await message.reply_text("📅 Which season?", reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def handle_season_choice(update, context):
+    """A season button was pressed (season|<sid>|<command>): run the command for that season."""
+    query = update.callback_query
+    await query.answer()   # stops the loading spinner on the button
+
+    _, sid, original_text = query.data.split('|', 2)   # maxsplit 2 keeps "bbstatus|name" intact
+
+    # Only accept seasons that are still active. This also stops tampered button data reaching SQL.
+    active = dict(await run_blocking(SQLCodes.active_seasons))
+    if sid not in active:
+        await query.edit_message_text("That season is no longer active. Please send the command again.")
+        return
+
+    await query.edit_message_text(f"📅 {active[sid]}")   # replaces the buttons with the chosen season
+
+    id = query.message.chat.id
+    tname = str(update.effective_chat.first_name)
+    print(f'[{tname}/{id}] {original_text} (season {sid})')
+    response = await run_blocking(R.bot_responses, id, tname, original_text, sid)
+    await send_response(query.message, context, response)
+
+
+async def handle_message(update, context):
+    warnings.filterwarnings('ignore')
+    id = update.message.chat.id
+    tname = str(update.effective_chat.first_name)
+    text = str(update.message.text)
+    print(f'[{tname}/{id}] {text}')
+    # response = R.bot_responses(id,tname,text)
+    response = await run_blocking(R.bot_responses, id, tname, text)
+
+    if isinstance(response, dict) and response.get('picker') == 'season':   # R.SEASON_PICKER: ask which season first
+        await send_season_picker(update.message, text)
+        return
+
+    await send_response(update.message, context, response)
 
 
 async def error(update, context):
@@ -148,6 +204,8 @@ def main():
     # buttons (ctr:...). Ahead of handle_message, which takes every text, commands included.
     application.add_handler(CommandHandler(['ctreport', 'ctgroup'], ptb_ct_report_command))
     application.add_handler(CallbackQueryHandler(ptb_ct_report_button, pattern=r'^ctr:'))
+    # Season buttons (season|<sid>|<command>), sent when a report needs a season chosen first
+    application.add_handler(CallbackQueryHandler(handle_season_choice, pattern=r'^season\|'))
     application.add_handler(MessageHandler(filters.TEXT, handle_message))
     application.add_error_handler(error)
 

@@ -34,6 +34,74 @@ conn_str = """
 # EDU FUNCTIONS
 # MT FUNCTIONS
 
+def active_seasons(): # BB FUNCTIONS
+    print("\n>>>active_seasons")
+    sql = """SELECT ID, SeasonName FROM EVSeason
+             WHERE CONVERT(DATE, SYSDATETIMEOFFSET() AT TIME ZONE 'AUS Eastern Standard Time') BETWEEN StartDate AND ClosingDate
+             ORDER BY ID"""
+    with odbc.connect(conn_str) as conn:
+        ds = pd.read_sql(sql, conn)
+    print(">>>Return")
+    return [(str(ds.iloc[r,0]), str(ds.iloc[r,1])) for r in range(len(ds))]
+
+
+def season_details(sid): # BB FUNCTIONS
+    print(f"\n>>>season_details: sid={sid}")
+    sql = f"SELECT SeasonName, CONVERT(VARCHAR(10), StartDate, 23) FROM EVSeason WHERE ID = '{sid}'"   # style 23 = yyyy-mm-dd
+    with odbc.connect(conn_str) as conn:
+        ds = pd.read_sql(sql, conn)
+    print(">>>Return")
+    if len(ds) == 0:
+        return None, None
+    return str(ds.iloc[0,0]), str(ds.iloc[0,1])
+
+
+def youth_sid(): # BB FUNCTIONS
+    """The season pattern for the yth prefix: every open season except M&W.
+    The SQL functions compare seasons with LIKE @sid, and LIKE can only leave out single characters, so this leaves out the
+    last digit of each M&W season ID: '%[^25]' is every season except those ending in 2 or 5.
+    '%[^x]' (no ID ends in x) when no M&W season is open, or None when another open season ends in the same digit.
+    CodeyFMPPPBBT2 also recognises the '%[^' start, and drops M&W seasons by Dept for past dates."""
+    print("\n>>>youth_sid")
+    sql = "SELECT ID, Dept FROM EVSeason WHERE ClosingDate > dbo.today()"
+    with odbc.connect(conn_str) as conn:
+        ds = pd.read_sql(sql, conn)
+    last_digits = {'mw': set(), 'other': set()}
+    for r in range(len(ds)):
+        last_digits['mw' if ds.iloc[r,1] == 'M&W Dept' else 'other'].add(str(ds.iloc[r,0])[-1])
+    print(">>>Return")
+    if last_digits['mw'] & last_digits['other']:
+        return None
+    return f"%[^{''.join(sorted(last_digits['mw'])) or 'x'}]"
+
+
+def season_label(sid, ct, last=False, no_mw=False): # BB FUNCTIONS
+    """Season name shown under a report's title: the season itself, or last season. For '%' it's every open season, without M&W if no_mw."""
+    print(f"\n>>>season_label: sid={sid}, ct={ct}, last={last}, no_mw={no_mw}")
+    if last and ct == 'Physical + Online':   # dbo.lastssnid gives '%' here, so match the seasons by date as CodeyFMPPP does
+        dept = "Dept = 'All' AND " if no_mw else ''
+        sql = f"SELECT SeasonName FROM EVSeason WHERE {dept}dbo.lastssnstart() BETWEEN StartDate AND EndDate ORDER BY ID"
+    elif last:
+        sql = f"SELECT SeasonName FROM EVSeason WHERE ID = dbo.lastssnid('{ct}')"
+    elif no_mw:
+        sql = "SELECT SeasonName FROM EVSeason WHERE ClosingDate > dbo.today() AND ISNULL(Dept,'') != 'M&W Dept' ORDER BY ID"
+    elif sid == '%':
+        sql = "SELECT SeasonName FROM EVSeason WHERE ClosingDate > dbo.today() ORDER BY ID"
+    else:
+        sql = f"SELECT SeasonName FROM EVSeason WHERE ID = '{sid}'"
+    with odbc.connect(conn_str) as conn:
+        ds = pd.read_sql(sql, conn)
+    names = [str(n).strip() for n in ds.iloc[:,0]] if len(ds.columns) else []
+    print(">>>Return")
+    if no_mw and not last:
+        return 'All open seasons except M&W: ' + ', '.join(names)
+    if sid == '%' and not last:
+        return 'All open seasons: ' + ', '.join(names)
+    if names:
+        return ', '.join(names)   # more than one only for last season's Physical + Online
+    return 'Last season' if last else f'Season {sid}'
+
+
 def global_dept_list(d):
     filt = {
     "24": "(SELECT Dept FROM GroupInfo WHERE Dept = 'SFT' OR Grp IN ('Serving','Culture','GD','HWPL'))",
@@ -81,16 +149,131 @@ def format_display_name(value): # EDU FUNCTIONS (used in bb "list" functions tha
     return value  # fallback: return as-is
 
 def commands(access): # ACCESS FUNCTIONS
+    """The command list for an access level, built from the sections that level can use.
+    Only lists commands that are kept up to date: deprecated, disabled and older commands are left out."""
     print(f"\n>>>commands: access={access}")
-    if access in ('IT','All'):
+
+    dept_access = ('MW[0-9]%','24','D[0-9]%','D1','D2','D3','D4','D5','D6','D7','D8','D9','D10','D11','D12','D13','D14','D15','D16','D17','D18','D19','D20',
+                   '¹D[0-9]%','²D[0-9]%','¹D1','¹D2','¹D3','¹D4','¹D5','¹D6','¹D7','¹D8','¹D9','²D1','²D2','²D3','²D4','²D5','²D6','²D7','²D8','²D9',
+                   'SFT','Geelong','Dept','M&W Dept','InnerSFT','MelbSFT')
+    church_wide = access in ('All','IT','EDU','MW')    # can pick any dept (//D#) or group (/G#)
+    division    = access in ('Senior','NF')            # can pick depts and groups in their division
+    dept_level  = access in dept_access                # can pick groups in their dept
+    group_level = access in ('Group','CUL')            # their own group only
+    show_hspdivision = access in ('All','IT','EDU','MT','Senior','NF','24','D[0-9]%')
+
+    title = '<b>🤖Using Codey🤖</b>\n<i>Send each command as one word. Spaces and capitals are ignored.</i>'
+    sep = '\n______________________________\n\n'
+
+    if access == 'MT':
+        sections = [
+            title,
+            '<b><i><u>📣Service attendance</u></i></b>\n'
+            '<code>➡️&lt;day&gt;svcabsent</code><i> + </i><code>/G#</code><i> or </i><code>//D#</code>\n'
+            '<i>= absentees and members not yet reported, e.g. </i><code>wedsvcabsent//D3</code>',
+            '<b><i><u>📣Education</u></i></b>\n'
+            '<code>➡️hspreport</code><i> = HSP education reporting</i>\n'
+            '<code>➡️hspdivision</code><i> = the same, by division</i>',
+        ]
         print(">>>Return")
-        return '<b>🤖Using Codey🤖</b>\n____________________________________________________________________\n\n<u>📣General command structure📣</u>\n<b><i>&lt;CT&gt;</i></b><code>&lt;command&gt;</code><b><i>&lt;/g or //D&gt;</i></b>\n\n<u><b>👨‍🏫&lt;CT&gt;</b> = optional <b>prefix👩‍🏫</b></u>\n<i>▪️phys = physical CT (default if omitted)\n▪️sft = online CT\n▪️all = both physical + online</i>\n\n<u><b>👥&lt;/g or //D&gt;</b> = optional <b>suffix👥</b></u>\n<i>▪️/g = filters specific group (e.g. /G1, /EST2)\n▪️//D = filters specific department (e.g. //D1, //SFT, //InnerSFT)</i>\n____________________________________________________________________\n\n<b><i><u>📣Group FMP</u></i></b>\n\n<code>➡️&lt;timespan&gt;fmp\n\n&lt;timespan&gt;</code>\n<i>▪️today\n▪️yesterday\n▪️week\n▪️lastweek\n▪️season\n\ne.g. </i><code>todayfmp</code>\n____________________________________________________________________\n\n<b><u><i>📣Church FMP</i></u></b>\n\n<code>➡️&lt;Division or Task&gt;&lt;Timespan&gt;\n\n&lt;Division or Task&gt;</code>\n<i>▪️youth = all youth\n▪️tgw = all youth TGW only\n▪️member = all youth member only\n▪️gyjn/oev/iev/edu/sv = all youth specific task only\n▪️dept = department totals only\n\n💡Adding //SFT or //InnerSFT will replace youth groups with SFT groups\n\ne.g. </i><code>youthtoday</code>\n____________________________________________________________________\n\n<b><i><u>📣BB Commands</u></i></b>\n\n<code>➡️bb&lt;format&gt;\n\n&lt;format&gt;</code>\n<i>▪️status = table of status numbers per group\n▪️active = table: active statuses only\n▪️inactive = table: inactive statuses only\n▪️list = list of bb fruits\n\n💡Adding /g or //D will also show individual bbt result\n💡Make sure to filter bblist with /g or //D to reduce output\n\ne.g. </i><code>bblist//D1</code>\n____________________________________________________________________\n\n<b><i><u>📣BBT Commands</u></i></b>\n\n<code>➡️&lt;BbtType&gt;&lt;Format&gt;\n\n&lt;BbtType&gt;</code>\n<i>▪️bbt = all bbt + prebbt\n▪️gyjnbbt = all gyjns\n▪️btm# = all bbt/btm from specified btm number\n\ne.g.</i><code> bbtstatus</code>\n____________________________________________________________________\n\n<b><i><u>📣Other Commands</u></i></b>\n\n<code>➡️&lt;0411111111&gt;</code><i> = double fish check</i>'
-    if access in ['D[0-9]%','D1','D2','D3','D4','D5','D6','D7','D8','D9','D10','D11','D12','D13','D14','D15','D16','D17','D18','D19','D20','¹D[0-9]%','²D[0-9]%','¹D1','¹D2','¹D3','¹D4','¹D5','¹D6','¹D7','¹D8','¹D9','²D1','²D2','²D3','²D4','²D5','²D6','²D7','²D8','²D9','SFT','Geelong','Dept','M&W Dept','InnerSFT']:
+        return sep.join(sections)
+
+    if not (church_wide or division or dept_level or group_level):
         print(">>>Return")
-        return f'<b>🤖Using Codey🤖</b>\n____________________________________________________________________\n\n<u>📣General command structure📣</u>\n<b><i>&lt;CT&gt;</i></b><code>&lt;command&gt;</code><b><i>&lt;/g&gt;</i></b>\n\n<u><b>👨‍🏫&lt;CT&gt;</b> = optional <b>prefix👩‍🏫</b></u>\n<i>▪️phys = physical CT (default if omitted)\n▪️sft = online CT\n▪️all = both physical + online</i>\n\n<u><b>👥&lt;/g&gt;</b> = optional <b>suffix👥</b></u>\n<i>▪️/g = filters specific group (e.g. /G1, /EST2)</i>\n____________________________________________________________________\n\n<b><i><u>📣Group FMP</u></i></b>\n\n<code>➡️&lt;timespan&gt;fmp\n\n&lt;timespan&gt;</code>\n<i>▪️today\n▪️yesterday\n▪️week\n▪️lastweek\n▪️season\n\ne.g. </i><code>todayfmp</code>\n____________________________________________________________________\n\n<b><u><i>📣Dept FMP</i></u></b>\n\n<code>➡️&lt;Division or Task&gt;&lt;Timespan&gt;\n\n&lt;Division or Task&gt;</code>\n<i>▪️dept = all dept\n▪️tgw = all dept TGW only\n▪️member = all dept member only\n▪️gyjn/oev/iev/edu/sv = all dept specific task only\n\n💡Adding //SFT or //InnerSFT will replace dept groups with SFT groups\n\ne.g. </i><code>depttoday</code>\n____________________________________________________________________\n\n<b><i><u>📣BB Commands</u></i></b>\n\n<code>➡️bb&lt;format&gt;\n\n&lt;format&gt;</code>\n<i>▪️status = table of status numbers per group\n▪️active = table: active statuses only\n▪️inactive = table: inactive statuses only\n▪️list = list of bb fruits\n\ne.g. </i><code>bblist/G1</code>\n____________________________________________________________________\n\n<b><i><u>📣BBT Commands</u></i></b>\n\n<code>➡️&lt;BbtType&gt;&lt;Format&gt;\n\n&lt;BbtType&gt;</code>\n<i>▪️bbt = all bbt + prebbt\n▪️gyjnbbt = all gyjns\n▪️btm# = all bbt/btm from specified btm number\n\ne.g.</i><code> bbtstatus</code>\n____________________________________________________________________\n\n<b><i><u>📣Other Commands</u></i></b>\n\n<code>➡️&lt;0411111111&gt;</code><i> = double fish check</i>'
-    if access in ('Group','CUL'):
-        print(">>>Return")
-        return f'<b>🤖Using Codey🤖</b>\n____________________________________________________________________\n\n<u>📣General command structure📣</u>\n<b><i>&lt;CT&gt;</i></b><code>&lt;command&gt;</code>\n\n<u><b>👨‍🏫&lt;CT&gt;</b> = optional <b>prefix👩‍🏫</b></u>\n<i>▪️phys = physical CT (default if omitted)\n▪️sft = online CT\n▪️all = both physical + online</i>\n____________________________________________________________________\n\n<b><i><u>📣Group FMP</u></i></b>\n\n<code>➡️&lt;timespan&gt;fmp\n\n&lt;timespan&gt;</code>\n<i>▪️today\n▪️yesterday\n▪️week\n▪️lastweek\n▪️season\n\ne.g. </i><code>todayfmp</code>\n____________________________________________________________________\n\n<b><i><u>📣BB Commands</u></i></b>\n\n<code>➡️bb&lt;format&gt;\n\n&lt;format&gt;</code>\n<i>▪️status = table of status numbers per group\n▪️active = table: active statuses only\n▪️inactive = table: inactive statuses only\n▪️list = list of bb fruits\n\ne.g. </i><code>bblist/G1</code>\n____________________________________________________________________\n\n<b><i><u>📣BBT Commands</u></i></b>\n\n<code>➡️&lt;BbtType&gt;&lt;Format&gt;\n\n&lt;BbtType&gt;</code>\n<i>▪️bbt = all bbt + prebbt\n▪️btm# = all bbt/btm from specified btm number\n\ne.g.</i><code> bbtstatus</code>\n____________________________________________________________________\n\n<b><i><u>📣Other Commands</u></i></b>\n\n<code>➡️&lt;0411111111&gt;</code><i> = double fish check</i>'
+        shown = str(access).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        return (f"{title}\n\nThere's no command list for your access level (<i>{shown}</i>) yet. "
+                "Please contact IT so they can set up your access.")
+
+    timespans = '&lt;timespan&gt; = today, yesterday, week, lastweek, season, lastseason'
+    weeks = '▪️week0, week1, … = one week of the season (week0 is the first)'
+    long_list = '\n💡bblist and &lt;bbt&gt;list need a /G# or //D# filter' if church_wide else ''
+
+    seasons = ('<b><i><u>📅Choosing a season</u></i></b>\n'
+               'Most reports first ask which season to show: tap one of the buttons.\n'
+               'To skip the buttons, start the command with a season:\n'
+               '<i>▪️phys = physical CT\n▪️sft = online CT\n▪️mw = M&amp;W CT\n▪️yth = all seasons except M&amp;W\n▪️all = all seasons combined\n'
+               'e.g. </i><code>physbbstatus</code>')
+
+    if church_wide:
+        filters = ('<i>▪️/G# = one group, e.g. </i><code>bbstatus/G3</code><i>\n'
+                   '▪️//D# = one dept, e.g. </i><code>bbstatus//D3</code><i>, //SFT, //InnerSFT\n'
+                   '▪️//youth, //mw, //nf, //church = a whole division</i>')
+    elif division:
+        filters = ('<i>▪️/G# = one of your groups, e.g. </i><code>bbstatus/G3</code><i>\n'
+                   "▪️//D# = one of your division's depts, e.g. </i><code>bbstatus//D3</code>")
+    elif dept_level:
+        filters = '<i>▪️/G# = one of your groups, e.g. </i><code>bbstatus/G3</code>'
+    else:
+        filters = ''
+    if filters:
+        filters = '<b><i><u>👥Filters</u></i></b>\nAdd one to the end of a command:\n' + filters
+
+    if group_level:
+        group_fmp = ('<b><i><u>📣Group FMP, PP &amp; BBT points</u></i></b>\n'
+                     '<code>➡️&lt;timespan&gt;fmp</code><i>  e.g. </i><code>todayfmp</code>\n'
+                     '<code>➡️&lt;timespan&gt;pp</code><i>  e.g. </i><code>weekpp</code>\n'
+                     '<code>➡️&lt;timespan&gt;bbt</code><i>  e.g. </i><code>seasonbbt</code>\n'
+                     f'<i>{timespans}\n{weeks} (fmp only)</i>')
+        dept_fmp = ''
+    else:
+        area = 'Church' if church_wide else 'Division' if division else 'Dept'
+        everyone = ('▪️youth = everyone, by group\n▪️dept = everyone, dept totals only' if church_wide
+                    else '▪️youth or dept = everyone')
+        group_fmp = ('<b><i><u>📣Group FMP &amp; PP</u></i></b>\n'
+                     '<code>➡️&lt;timespan&gt;fmp</code><i>, </i><code>&lt;timespan&gt;pp</code>\n'
+                     '<i>For your own group, or add /G# e.g. </i><code>todayfmp/G3</code>')
+        dept_fmp = (f'<b><i><u>📣{area} FMP, PP &amp; BBT points</u></i></b>\n'
+                    '<code>➡️&lt;who&gt;&lt;timespan&gt;</code><i>  e.g. </i><code>youthtoday</code>\n'
+                    '<code>➡️pp&lt;who&gt;&lt;timespan&gt;</code><i>  e.g. </i><code>pptgwweek</code>\n'
+                    '<code>➡️&lt;timespan&gt;bbt</code><i> = BBT points by group, e.g. </i><code>seasonbbt</code>\n'
+                    '<code>➡️&lt;timespan&gt;bbtdept</code><i> = BBT points, dept totals only</i>\n'
+                    f'<i>&lt;who&gt;:\n{everyone}\n▪️tgw = TGW only\n▪️member = members only\n'
+                    f'▪️gyjn, oev, iev, edu, mt, sv, cul = one task\'s TJN\n{timespans}\n{weeks} (not for bbt)</i>')
+
+    ct_groups = '' if group_level else ', group = by group'
+    dept_bb = ('' if group_level else
+               '\n<code>➡️deptbbactive</code><i>, </i><code>deptbbinactive</code><i> = dept totals only</i>')
+    bb = ('<b><i><u>📣BB</u></i></b>\n'
+          '<code>➡️bb&lt;format&gt;</code><i>  e.g. </i><code>bbstatus</code>\n'
+          '<i>▪️status = status numbers per group (status2 adds FE)\n'
+          '▪️active / inactive = active or inactive statuses only\n'
+          '▪️active2 = active means 2+ classes, adds FE\n'
+          '▪️list = list of BB fruits</i>'
+          f'{dept_bb}\n'
+          '<code>➡️bbstatusdate=YYYY-MM-DD</code><i> = status on a past date (up to 60 days ago)</i>\n'
+          '<code>➡️pickfe</code><i> = pickings and FEs, physical and online</i>\n'
+          '<code>➡️ctmission</code><i> = CT mission. Add leaf or bbt for one standard, '
+          f'+ for cumulative milestones{ct_groups}, e.g. </i><code>ctmissionleaf+</code>')
+
+    bbt_types = ('bbt = all BBTs\n▪️btm# = one BTM, e.g. btm3\n▪️prebbt# = pre-BBTs of one BTM (status and list only)' if group_level else
+                 'bbt = all BBTs\n▪️gyjnbbt = GYJNs\n▪️btm# = one BTM, e.g. btm3\n▪️prebbt# = pre-BBTs of one BTM (status and list only)')
+    bbt_dept = '' if group_level else '\n▪️dept = dept totals (dept2 adds FE)'
+    bbt = ('<b><i><u>📣BBT</u></i></b>\n'
+           '<code>➡️&lt;bbt&gt;&lt;format&gt;</code><i>  e.g. </i><code>btm3status</code>\n'
+           f'<i>&lt;bbt&gt;:\n▪️{bbt_types}\n'
+           '&lt;format&gt;:\n▪️status = status numbers (status2 adds FE)\n▪️list = list of fruits\n'
+           f'▪️active / inactive = active or inactive statuses only{bbt_dept}</i>{long_list}')
+
+    hspdivision = '\n<code>➡️hspdivision</code><i> = the same, by division</i>' if show_hspdivision else ''
+    eduabsent = ('\n<code>➡️&lt;day&gt;eduabsent</code><i> + </i><code>/G#</code><i> or </i><code>//D#</code>'
+                 '<i> = absentees, e.g. </i><code>moneduabsent//D3</code>' if access in ('EDU','IT') else '')
+    edu = ('<b><i><u>📣Education</u></i></b>\n'
+           '<code>➡️edufri</code><i>, </i><code>edusun</code><i>, </i><code>edumon</code><i> = attendance</i>\n'
+           '<code>➡️educubs</code><i> = CUBS reading</i>\n'
+           '<code>➡️edurev</code><i> = revelation speech, this week</i>\n'
+           f'<code>➡️hspreport</code><i> = HSP education reporting</i>{hspdivision}{eduabsent}')
+
+    it_tools = ('\n<code>➡️&lt;day&gt;svcabsent</code><i> + </i><code>/G#</code><i> or </i><code>//D#</code>'
+                '<i> = service absentees, e.g. </i><code>wedsvcabsent//D3</code>\n'
+                '<code>➡️&lt;command&gt;|&lt;name&gt;</code><i> = run a command as another user, e.g. </i><code>commands|&lt;name&gt;</code>'
+                if access == 'IT' else '')
+    other = ('<b><i><u>📣Other</u></i></b>\n'
+             '<code>➡️04XXXXXXXX</code><i> = has this phone number been fished before?</i>\n'
+             f'<code>➡️commands</code><i> = this list</i>{it_tools}')
+
+    sections = [title, seasons, filters, group_fmp, dept_fmp, bb, bbt, edu, other]
+    print(">>>Return")
+    return sep.join(s for s in sections if s)
 
 
 def reg_new_user_request(id,tname,user,pw): # ACCESS FUNCTIONS
@@ -1187,6 +1370,7 @@ def bbstatus(g, d, sid, access, v2=False): # BB FUNCTIONS
         dg = pd.read_sql(bb_group, conn)
         dd = pd.read_sql(bb_dept, conn)
         dy = pd.read_sql(bb_youth, conn)
+    # The season name and time are added under the title by Responses.add_report_header
 
 
     dg.replace(r'MWDept',r'MWDpt', regex = True, inplace = True)
@@ -1274,9 +1458,10 @@ def bbstatus(g, d, sid, access, v2=False): # BB FUNCTIONS
     
     ab = 'FE | ' if v2 else ''
     header = f"     [ NP | OP | {ab}AB | CA | ME | CI | FP | FA | TOT ]"
-    summary = f"<b><u>{grpdept} BB Status Summary</u></b>\n\n<pre>{header}{sftnote}\n\n{member}{group}{dept}{total}</pre>"
-    summary = re.sub(r'\.0',r'  ',summary) # Replaces '.0' with empty space
-    summary = re.sub(r'(\D)0([^.])',r'\1-\2',summary)   # Replaces lone '0' with '-'
+    body = f"<pre>{header}{sftnote}\n\n{member}{group}{dept}{total}</pre>"
+    body = re.sub(r'\.0',r'  ',body) # Replaces '.0' with empty space
+    body = re.sub(r'(\D)0([^.])',r'\1-\2',body)   # Replaces lone '0' with '-'
+    summary = f"<b><u>{grpdept} BB Status Summary</u></b>\n\n{body}"
     print(">>>Return")
     return summary
 
@@ -1760,7 +1945,7 @@ def deptbbtstatus(q, d, r, access): # BBT FUNCTIONS
 
     dept = str()    
     for r in range(len(dd)):
-        dpt =   str(dd.loc[r,'Dept'])[:3] + ' '*(3-len(str(dd.loc[r,'Dept'])))[:3]
+        dpt =   str(dd.loc[r,'Dept'])[:3] + ' '*(3-len(str(dd.loc[r,'Dept'])[:3]))
         pn  = ' '*(3-len(str(dd.loc[r,'pNew']))) + str(dd.loc[r,'pNew'])
         po  = ' '*(3-len(str(dd.loc[r,'pOld']))) + str(dd.loc[r,'pOld'])
         ba  = ' '*(3-len(str(dd.loc[r,'bbA'])))  + str(dd.loc[r,'bbA'])
@@ -5502,9 +5687,7 @@ def hspreport(g, d, access, division): # EDU FUNCTIONS
         pc  = ' '*(3-len(str(dy.loc[0,'PC']))) + str(dy.loc[0,'PC'])
         tt  = ' '*(3-len(str(dy.loc[0,'TT']))) + str(dy.loc[0,'TT'])
         total = f'Total[{wp}|{f1}|{di}|{f2}|{vs}|{ex}|{pc}|{tt}]'
-    now = datetime.now(ZoneInfo("Australia/Melbourne")).strftime("%a %d %b, %I:%M %p")
-    # now = datetime.now(ZoneInfo("Australia/Melbourne")).strftime('%a %d %b, %I:%M %p')
-    header = f"<b><u>{grpdept} HSP EDU REPORTING</u></b>\n<i>{now}</i>\n\n"
+    header = f"<b><u>{grpdept} HSP EDU REPORTING</u></b>\n\n"   # the time is added under the title by Responses.add_report_header
     header = header if access not in ('Group','GGN') else f"{header}1⃣ Wed\n2⃣ Friday 1\n3⃣ Drop-in \n4⃣ Friday 2\n5⃣ Video Submission\n6⃣ Exam\n7⃣ Podcast\n\n🔒Reporting Not Open\n⬜️Reporting Open\n❌Absent\n✅Attend\n\n"
     columns = '' if access in ('Group','GGN') else '     [WED|FR1|DPN|FR2|VID|EXM|PDC|TOT]\n\n'
     table = f"<pre>{columns}{member}{group}{dept}{dvsn}{total}</pre>"
@@ -5539,8 +5722,8 @@ def hspreport(g, d, access, division): # EDU FUNCTIONS
 
 
 
-def memberpp(timerange,g,sid,ss,access): # BBT FUNCTIONS
-    print(f"\n>>>memberpp: timerange={timerange}, g={g}, sid={sid}, ss={ss}, access={access}")
+def memberpp(timerange,g,sid,ss,ct,access): # BBT FUNCTIONS
+    print(f"\n>>>memberpp: timerange={timerange}, g={g}, sid={sid}, ss={ss}, ct={ct}, access={access}")
     
     name = 'Member' if access == 'IT' else 'MemberCode'
   
@@ -5549,12 +5732,17 @@ def memberpp(timerange,g,sid,ss,access): # BBT FUNCTIONS
                   'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
                   'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
                   'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season'],
-                  'lastseason':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season']}
-   
+                  'lastseason':['(SELECT dbo.lastssnstart())', f"'{ss}'", 'Last Season']}
+
     s,e,title = timevalues[timerange]
-        
-    memberQ = f"SELECT {name}, PP FROM CodeyPP('{sid}', {s}, {e}) WHERE Grp LIKE '{g}'"
-    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP('{sid}', {s}, {e}) WHERE Grp LIKE '{g}'"
+
+    if timerange == 'lastseason':
+        sid = f"(SELECT dbo.lastssnid('{ct}'))"
+    else:
+        sid = f"'{sid}'" # Adding quotes as sometimes sid can be '%' which is a string
+
+    memberQ = f"SELECT {name}, PP FROM CodeyPP({sid}, {s}, {e}) WHERE Grp LIKE '{g}'"
+    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP({sid}, {s}, {e}) WHERE Grp LIKE '{g}'"
     print(memberQ)
     
     with odbc.connect(conn_str) as conn:
@@ -5589,8 +5777,8 @@ def memberpp(timerange,g,sid,ss,access): # BBT FUNCTIONS
 
 # UNIVERSAL DEPT PP FUNCTION:
 
-def deptpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
-    print(f"\n>>>deptpp: task={task}, timerange={timerange}, d={d}, sid={sid}, ss={ss}, access={access}")
+def deptpp(task,timerange,d,sid,ss,ct,access,wn): # BBT FUNCTIONS
+    print(f"\n>>>deptpp: task={task}, timerange={timerange}, d={d}, sid={sid}, ss={ss}, ct={ct}, access={access}, wn={wn}")
     
     displayGroups = False if task == 'dept' and access in ('All','IT','EDU') else True
     topleft = 'Grp ' if displayGroups == True else 'Dept'
@@ -5608,21 +5796,30 @@ def deptpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
         spc = [6,5,4,4,4,4,f'{topleft}  [PP  ]',   'Total ']
     if timerange in {'week','lastweek'}:
         spc = [5,5,5,4,4,4,f'{topleft} [PP  ]',   'Total']
-    if timerange == 'season':
-        spc = [4,6,6,5,5,5,f'{topleft}[ PP  ]','Tot ']   
+    elif timerange.startswith('week'):
+        spc = [5,5,5,4,4,4,f'{topleft} [PP  ]',   'Total']
+    if timerange in ('season','lastseason'):
+        spc = [4,6,6,5,5,5,f'{topleft}[ PP  ]','Tot ']
 
-    timevalues = {'today':     ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
-                  'yesterday': ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
-                  'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
-                  'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
-                  'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season']}
-    
+    timevalues = {'today':      ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
+                  'yesterday':  ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
+                  'week':       ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
+                  'lastweek':   ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
+                  'season':     [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season'],
+                  'lastseason': ['(SELECT dbo.lastssnstart())', f"'{ss}'", 'Last Season'],
+                  f'week{wn}':  [f"(SELECT DATEADD(WEEK, {wn}, '{ss}'))", f"(SELECT DATEADD(WEEK, ({wn}+1), '{ss}'))", f'Week {wn}']}
+
     s,e,timetitle = timevalues[timerange]
-       
+
+    if timerange == 'lastseason':
+        sid = f"(SELECT dbo.lastssnid('{ct}'))"
+    else:
+        sid = f"'{sid}'" # Adding quotes as sometimes sid can be '%' which is a string
+
     depts = global_dept_list(d)
-    memberQ = f"SELECT Grp, SUM(PP)PP FROM CodeyPP('{sid}', {s}, {e}) WHERE Dept IN {depts} GROUP BY Grp, GID ORDER BY GID"
-    deptQ   = f"SELECT Dept, SUM(PP)PP FROM CodeyPP('{sid}', {s}, {e}) WHERE Dept IN {depts} GROUP BY Dept, DID ORDER BY DID"  
-    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP('{sid}', {s}, {e}) WHERE Dept IN {depts}"
+    memberQ = f"SELECT Grp, SUM(PP)PP FROM CodeyPP({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Grp, GID ORDER BY GID"
+    deptQ   = f"SELECT Dept, SUM(PP)PP FROM CodeyPP({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Dept, DID ORDER BY DID"
+    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP({sid}, {s}, {e}) WHERE Dept IN {depts}"
     print(memberQ)
 
     with odbc.connect(conn_str) as conn:
@@ -5659,7 +5856,7 @@ def deptpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
         
     depttitle = d.capitalize().replace('D[0-9]%','Youth').replace('Mw[0-9]%','MW').replace('24', '24 Dept').replace('%', 'Church')
 
-    fmp = f"<b><u>{depttitle}{tasktitle} FMP : {timetitle}</u></b>\n\n<pre>{spc[6]}\n\n{group}{dept}{total}</pre>"
+    fmp = f"<b><u>{depttitle}{tasktitle} PP : {timetitle}</u></b>\n\n<pre>{spc[6]}\n\n{group}{dept}{total}</pre>"
     fmp = re.sub(r'\.0',r'  ',fmp) # Replaces '.0' with empty space
     fmp = re.sub(r'(\D)0([^.])',r'\1-\2',fmp)   # Replaces lone '0' with '-'
     print(">>>Return")
@@ -5667,49 +5864,61 @@ def deptpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
 
 
 
-def taskpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
-    print(f"\n>>>taskpp: task={task}, timerange={timerange}, d={d}, sid={sid}, ss={ss}, access={access}")
+def taskpp(task,timerange,d,sid,ss,ct,access,wn): # BBT FUNCTIONS
+    print(f"\n>>>taskpp: task={task}, timerange={timerange}, d={d}, sid={sid}, ss={ss}, ct={ct}, access={access}, wn={wn}")
 
     name = 'MemberFull' if access == 'IT' else 'MemberInitial'
-        
+
     taskvalues = {'gyjn': [' GYJN'   , " AND Title = 'GYJN'"],
                   'oev' : [' OEV TJN', " AND Task = 'OEV'"],
                   'iev' : [' IEV TJN', " AND Task = 'IEV'"],
                   'edu' : [' EDU TJN', " AND Task = 'EDU'"],
+                  'mt'  : [' MT TJN' , " AND Task = 'MT'"],
                   'sv'  : [' SV TJN' , " AND Task = 'SV'"],
-                  'cul' : [' CUL TJN', " AND Task = 'CUL'"]}
+                  'cul' : [' CUL TJN', " AND Task = 'CULT'"],
+                  'cult': [' CULT TJN', " AND Task = 'CULT'"]}
     tasktitle = taskvalues[task][0]
     taskquery = taskvalues[task][1]
-    
+
     if access == 'IT':
         if timerange in {'today','yesterday'}:
             spc = [10,4,4,4,4,4,'TGW       [PP  ]','Total     ']
         elif timerange in {'week','lastweek'}:
             spc = [9,5,4,4,4,4,'TGW      [PP  ]','Total    ']
-        elif timerange == 'season':
+        elif timerange.startswith('week'):
+            spc = [9,5,4,4,4,4,'TGW      [PP  ]','Total    ']
+        elif timerange in ('season','lastseason'):
             spc = [8,5,5,4,4,4,'TGW     [PP  ]','Total   ']
     else:
         if timerange in {'today','yesterday'}:
             spc = [7,4,4,4,4,4,'TGW    [PP  ]',  'Total  ']
         elif timerange in {'week','lastweek'}:
             spc = [7,5,4,4,4,4,'TGW    [PP  ]', 'Total  ']
-        elif timerange == 'season':
+        elif timerange.startswith('week'):
+            spc = [7,5,4,4,4,4,'TGW    [PP  ]', 'Total  ']
+        elif timerange in ('season','lastseason'):
             spc = [7,5,5,4,4,4,'TGW    [PP  ]','Total  ']
 
-    timevalues = {'today':     ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
-                  'yesterday': ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
-                  'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
-                  'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
-                  'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season']}
-    
+    timevalues = {'today':      ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
+                  'yesterday':  ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
+                  'week':       ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
+                  'lastweek':   ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
+                  'season':     [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season'],
+                  'lastseason': ['(SELECT dbo.lastssnstart())', f"'{ss}'", 'Last Season'],
+                  f'week{wn}':  [f"(SELECT DATEADD(WEEK, {wn}, '{ss}'))", f"(SELECT DATEADD(WEEK, ({wn}+1), '{ss}'))", f'Week {wn}']}
+
     s,e,timetitle = timevalues[timerange]
-       
+
+    if timerange == 'lastseason':
+        sid = f"(SELECT dbo.lastssnid('{ct}'))"
+    else:
+        sid = f"'{sid}'" # Adding quotes as sometimes sid can be '%' which is a string
 
     depts = global_dept_list(d)
-    baseQ   = f"{name}, PP FROM CodeyPP('{sid}', {s}, {e}) s WHERE Dept IN {depts}{taskquery}"
+    baseQ   = f"{name}, PP FROM CodeyPP({sid}, {s}, {e}) s WHERE Dept IN {depts}{taskquery}"
     memberQ = f"SELECT Grp, {baseQ} ORDER BY GID"
     deptQ   = f"SELECT Dept, SUM(PP)PP FROM (SELECT Dept, DID, {baseQ})b GROUP BY Dept, DID ORDER BY DID"
-    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP('{sid}', {s}, {e}) s WHERE Dept IN {depts}{taskquery}"
+    totalQ  = f"SELECT SUM(PP)PP FROM CodeyPP({sid}, {s}, {e}) s WHERE Dept IN {depts}{taskquery}"
     
     print(deptQ)
     
@@ -5753,8 +5962,8 @@ def taskpp(task,timerange,d,sid,ss,access): # BBT FUNCTIONS
 
 
 
-def memberbbt(timerange,g,sid,ss,access): # BBT FUNCTIONS
-    print(f"\n>>>memberbbt: timerange={timerange}, group={g}, sid={sid}, seasonstart={ss}, access={access}")
+def memberbbt(timerange,g,sid,ss,ct,access): # BBT FUNCTIONS
+    print(f"\n>>>memberbbt: timerange={timerange}, group={g}, sid={sid}, seasonstart={ss}, ct={ct}, access={access}")
     
     name = 'Member' if access == 'IT' else 'MemberCode'
   
@@ -5763,13 +5972,18 @@ def memberbbt(timerange,g,sid,ss,access): # BBT FUNCTIONS
                   'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
                   'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
                   'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season'],
-                  'lastseason':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season']}
-   
+                  'lastseason':['(SELECT dbo.lastssnstart())', f"'{ss}'", 'Last Season']}
+
     s,e,title = timevalues[timerange]
-        
+
+    if timerange == 'lastseason' and not sid.startswith('%[^'):   # yth keeps its pattern, as lastssnid's '%' would let M&W back in
+        sid = f"(SELECT dbo.lastssnid('{ct}'))"
+    else:
+        sid = f"'{sid}'" # Adding quotes as sometimes sid can be '%' which is a string
+
     groups = global_group_list(g)
-    memberQ = f"SELECT {name}, PP, P, FE, CL, CT FROM CodeyFMPPPBBT('{sid}', {s}, {e}) WHERE Grp IN {groups}"
-    totalQ  = f"SELECT SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT('{sid}', {s}, {e}) WHERE Grp IN {groups}"
+    memberQ = f"SELECT {name}, PP, P, FE, CL, CT FROM CodeyFMPPPBBT2({sid}, {s}, {e}) WHERE Grp IN {groups}"
+    totalQ  = f"SELECT SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT2({sid}, {s}, {e}) WHERE Grp IN {groups}"
     print(memberQ)
     
     with odbc.connect(conn_str) as conn:
@@ -5821,28 +6035,28 @@ def deptbbt(timerange,d,sid,ss,ct,access,bbtdept): # BBT FUNCTIONS
         spc = [6,5,4,4,4,4,f'Grp   [ PP  | P  |FE  |CL  |CT  ]',   'Total ']
     if timerange in {'week','lastweek'}:
         spc = [5,5,5,4,4,4,f'Grp  [ PP  |  P  |FE  |CL  |CT  ]',   'Total']
-    if timerange == 'season':
+    if timerange in ('season','lastseason'):
         spc = [4,6,6,5,5,5,f'Grp [  PP  |   P  | FE  | CL  | CT  ]','Tot ']
 
-    timevalues = {'today':   ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
-                'yesterday': ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
-                'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
-                'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
-                'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season']}
-    
+    timevalues = {'today':     ['(SELECT dbo.today())', '(SELECT dbo.tomorrow())', 'Today'],
+                  'yesterday': ['(SELECT dbo.yesterday())', '(SELECT dbo.today())', 'Yesterday'],
+                  'week':      ['(SELECT dbo.weekstart())', '(SELECT dbo.nextweekstart())', 'This Week'],
+                  'lastweek':  ['(SELECT dbo.lastweekstart())', '(SELECT dbo.weekstart())', 'Last Week'],
+                  'season':    [f"'{ss}'", '(SELECT dbo.tomorrow())', 'EV Season'],
+                  'lastseason':['(SELECT dbo.lastssnstart())', f"'{ss}'", 'Last Season']}
+
     s,e,timetitle = timevalues[timerange]
-    
-    depts = global_dept_list(d)
-    memberQ = f"SELECT Grp, SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Grp, GID ORDER BY GID"
-    deptQ   = f"SELECT Dept, SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Dept, DID ORDER BY DID"
-    totalQ  = f"SELECT SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT({sid}, {s}, {e}) WHERE Dept IN {depts}"
-    print(memberQ)
 
-
-    if timerange == 'lastseason':
+    if timerange == 'lastseason' and not sid.startswith('%[^'):   # yth keeps its pattern, as lastssnid's '%' would let M&W back in
         sid = f"(SELECT dbo.lastssnid('{ct}'))"
     else:
         sid = f"'{sid}'" # Adding quotes as sometimes sid can be '%' which is a string
+
+    depts = global_dept_list(d)
+    memberQ = f"SELECT Grp, SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT2({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Grp, GID ORDER BY GID"
+    deptQ   = f"SELECT Dept, SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT2({sid}, {s}, {e}) WHERE Dept IN {depts} GROUP BY Dept, DID ORDER BY DID"
+    totalQ  = f"SELECT SUM(PP)PP, SUM(P)P, SUM(FE)FE, SUM(CL)CL, SUM(CT)CT FROM CodeyFMPPPBBT2({sid}, {s}, {e}) WHERE Dept IN {depts}"
+    print(memberQ)
 
     with odbc.connect(conn_str) as conn:
         dm = pd.read_sql(memberQ, conn)

@@ -1,12 +1,57 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+import html
+import re
 from .sqlcodes import SQLCodes
+
+SEASON_PICKER = {'picker': 'season'}   # tells main.py to show the season buttons before running the command
 
 def more_than_60_days_ago(date_str): # For functions where user can specify date, this prevents attempting to access archived data
     given_date = datetime.strptime(date_str, "%Y-%m-%d").date()
     return given_date < date.today() - timedelta(days=60)
 
-def bot_responses(id, tname, input_text):
+
+def bot_responses(id, tname, input_text, sid_override=None):
+    season = {}   # the season commands fill this in, so the reply can show which season it is for
+    response = _bot_responses(id, tname, input_text, sid_override, season)
+    return add_report_header(response, season)
+
+
+def title_lines(lines):
+    """How many lines the reply's title takes: up to the first line where its tags are all closed again."""
+    open_tags = 0
+    for n, line in enumerate(lines, 1):
+        for closing, _ in re.findall(r'<(/?)(b|i|u|pre|code)>', line):
+            open_tags += -1 if closing else 1
+        if open_tags <= 0:
+            return n
+    return 1
+
+
+def add_report_header(response, season):
+    """Put the season (for season commands) and the time it was run under the reply's title, like hspreport and bbstatus."""
+    if not isinstance(response, str):   # season buttons, or a message for someone else
+        return response
+    prefix = ''
+    for p in ('Markdown@@', 'MarkdownV2@@', 'HTML@@'):
+        if response.startswith(p):
+            prefix, response = p, response[len(p):]
+            break
+    lines = response.split('\n')
+    if '<b>' not in lines[0]:   # plain replies such as errors or "No members found" have no title
+        return prefix + response
+
+    header = []
+    if season:
+        name = SQLCodes.season_label(season['sid'], season['ct'], season['last'], season['no_mw'])
+        header.append(f"<i>📅 {html.escape(name)}</i>")
+    header.append(f"<i>{datetime.now(ZoneInfo('Australia/Melbourne')).strftime('%a %d %b, %I:%M %p')}</i>")
+
+    n = title_lines(lines)
+    return prefix + '\n'.join(lines[:n] + header + lines[n:])
+
+
+def _bot_responses(id, tname, input_text, sid_override, season):
 
     if len(input_text) > 50:
         print(f"Input text is too long ({len(input_text)} characters).")
@@ -137,6 +182,8 @@ def bot_responses(id, tname, input_text):
     # print(f"Calling functionlog with original_uid={original_uid}, original_name={original_name}, input_text={input_text}, command={command}")
     SQLCodes.functionlog(original_uid, original_name, input_text, command)
 
+    typed_command = command   # the command before any all/sft/phys/mw/yth prefix is stripped
+
     # print(f"""Final parameters before command call:
     #       UID {original_uid} --> {uid}
     #       NAME: {original_name} --> {name}
@@ -168,16 +215,56 @@ def bot_responses(id, tname, input_text):
         print(f"\nAccess level 'MW' detected. Set ssn to 'phys', fmp_sid and bb_sid to '{mw_sid}'.")
         command = command[2:]
 
+    if command.startswith('yth'):   # every open season except M&W
+        ssn = 'yth'
+        yth_sid = SQLCodes.youth_sid()
+        if yth_sid is None:
+            return "Sorry, I couldn't separate the M&amp;W season from the others. Please contact IT."
+        if mw_sid in (fmp_sid, bb_sid):   # a M&W group's own start date is the M&W season's, so use the physical season's
+            fmp_ss = bb_ss = SQLCodes.season_details(phys_sid)[1]
+        fmp_sid, bb_sid = '%', yth_sid   # FMP keeps '%', as CodeyFMPPP already leaves M&W out of it
+        print(f"\nPrefix 'yth' detected. Set ssn to 'yth', fmp_sid to '%' and bb_sid to '{yth_sid}'.")
+        command = command[3:]
+
+    # A plain season command (no all/sft/phys/mw/yth prefix) first asks which season to use.
+    # The buttons then call bot_responses again with sid_override set to the chosen season.
+    ask_season = sid_override is None and command == typed_command
+
+    if sid_override is not None:   # season chosen from the buttons
+        season_name, season_start = SQLCodes.season_details(sid_override)
+        if season_name is None:
+            return "Sorry, I couldn't find that season. Please send the command again."
+        if fmp_sid != sid_override:   # when it's the group's own season, keep its own start date
+            fmp_sid, fmp_ss = sid_override, season_start
+        if bb_sid != sid_override:
+            bb_sid, bb_ss = sid_override, season_start
+        print(f"\nSeason chosen: {sid_override} ({season_name}). fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, bb_sid={bb_sid}, bb_ss={bb_ss}")
+
     ct_labels = {'%': 'Physical + Online', phys_sid: 'Physical', on_sid: 'Online', mw_sid: 'MW'}
+    if ssn == 'yth':
+        ct_labels[bb_sid] = 'Physical + Online'   # the label the SQL functions know for every season but M&W
     ct = ct_labels.get(bb_sid)
-    if ct is None:
+    if ct is None and sid_override is None:
         print(f"\nUnrecognised bb_sid '{bb_sid}' (phys={phys_sid}, on={on_sid}, mw={mw_sid})")
         return "Sorry, I couldn't identify the season for this group. Please contact IT."
+    if ct is None:
+        ct = season_name   # chosen season isn't one of this group's own, so label it by name (e.g. ctmission's "{ct} CT")
+
+    def pick_season(sid, timerange=None, fmp=False):
+        """Note which season the reply is for (shown under its title); True when the season buttons should be shown first."""
+        last = timerange == 'lastseason'   # last season comes from dbo.lastssnid, so it isn't one of the buttons
+        no_mw = ssn == 'yth' or (fmp and sid == '%')   # FMP's '%' leaves M&W out too
+        season.update(sid=sid, ct=ct, last=last, no_mw=no_mw)
+        return ask_season and not last
 
     if command in ('hspreport','hspdivision'):
         division = 1 if command == 'hspdivision' else 0
         print(f"\nCalling hspreport with g={g}, d={d}, access={access}")
         return SQLCodes.hspreport(g, d, access, division)
+
+    if command == 'commands':   # every access level, MT included, gets its own list
+        print(f"\nAccess level {access} requested command list")
+        return SQLCodes.commands(access)
 
     if access not in ('MT','GGN'):
         if 'phonenumber' in str(user_message):
@@ -186,10 +273,6 @@ def bot_responses(id, tname, input_text):
             print(f"\nChecking phone number {user_message} with access {access}")
             return SQLCodes.duplicate_check(user_message)
 
-        if command == 'commands':
-            print(f"\nAccess level {access} requested command list")
-            return SQLCodes.commands(access)
-
         if command in ('tfmp','youtht','deptt','gyjnt','oevt','tgwt','membert','oevt','ievt','edut','svt'):
             print(f"\nCommand {command} requested with access {access}")
             return f"Sorry, <i>{command}</i> is not a valid command. Try replacing the 'T' with one of: 'today', 'yesterday', 'week', 'last week' or 'season'.\nfor example: <pre>" + command.replace('tfmp','todayfmp').replace('youtht','youthtoday').replace('deptt','depttoday').replace('gyjnt','gyjntoday').replace('tgwt','tgwtoday').replace('membert','membertoday').replace('oevt','oevtoday').replace('ievt','ievtoday').replace('edut','edutoday').replace('svt','svtoday') + "</pre> :)"
@@ -197,6 +280,8 @@ def bot_responses(id, tname, input_text):
         if command in ['todayfmp','yesterdayfmp','weekfmp','lastweekfmp','seasonfmp','lastseasonfmp'] or command.startswith('week') and command.endswith('fmp'):
             timerange = command[:-3]
             wn = 'None' if timerange[4:] == '' else timerange[4:]
+            if pick_season(fmp_sid, timerange, fmp=True):
+                return SEASON_PICKER
             print(f"\nCalling memberfmp with timerange={timerange}, g={g}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
             return SQLCodes.memberfmp(timerange, g, fmp_sid, fmp_ss, ct, access, wn)
         
@@ -206,6 +291,8 @@ def bot_responses(id, tname, input_text):
                 bbtdept = True
                 command = command.removesuffix('dept')
             timerange = command[:-3]
+            if pick_season(bb_sid, timerange):
+                return SEASON_PICKER
             if access in ('Group','CUL'):
                 print(f"\nCalling memberbbt with timerange={timerange}, g={g}, bb_sid={bb_sid}, bb_ss={bb_ss}, ct={ct}, access={access}")
                 return SQLCodes.memberbbt(timerange, g, bb_sid, bb_ss, ct, access)
@@ -215,6 +302,8 @@ def bot_responses(id, tname, input_text):
 
         if command in ['todaypp','yesterdaypp','weekpp','lastweekpp','seasonpp','lastseasonpp']:
             timerange = command[:-2]
+            if pick_season(fmp_sid, timerange, fmp=True):
+                return SEASON_PICKER
             print(f"\nCalling memberpp with timerange={timerange}, g={g}, pp_sid={fmp_sid}, pp_ss={fmp_ss}, ct={ct}, access={access}")
             return SQLCodes.memberpp(timerange, g, fmp_sid, fmp_ss, ct, access)
 
@@ -237,6 +326,8 @@ def bot_responses(id, tname, input_text):
         if command == 'bblist':
             if access in ('All','IT','MT','EDU') and '/' not in user_message:
                 return f"To avoid long lists, please specify dept with <code>//D#</code> <i>e.g. {command}//D3</i>, or group with <code>/G#</code> <i>e.g. {command}/G10</i>"
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bblist with d={d}, g={g}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bblist(d, g, bb_sid, access)
 
@@ -257,10 +348,14 @@ def bot_responses(id, tname, input_text):
             return "This function has been renamed to bbstatus2"
 
         if command == 'bbstatus':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbstatus with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbstatus(g, d, bb_sid, access)
 
         if command == 'bbstatus2':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbstatus2 with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbstatus(g, d, bb_sid, access, True)
 
@@ -272,14 +367,20 @@ def bot_responses(id, tname, input_text):
             return SQLCodes.bbstatusdate(g, d, ct, dt, access)
 
         if command == 'bbactive':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbactive with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbactive(g, d, bb_sid, access)
 
         if command == 'bbactive2':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbactive2 with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbactive2(g, d, bb_sid, access)
 
         if command == 'bbinactive':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbinactive with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbinactive(g, d, bb_sid, access)
 
@@ -290,6 +391,8 @@ def bot_responses(id, tname, input_text):
             return SQLCodes.bblistfe(d, g, bb_sid, access)
 
         if command == 'newbbstatus':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling newbbstatus with g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.newbbstatus(g, d, bb_sid, access)
 
@@ -302,6 +405,8 @@ def bot_responses(id, tname, input_text):
 
         if (command.startswith('newbtm') or command.startswith('newbbt') or command.startswith('newgyjnbbt')) and command.endswith('status'):
             q, i = command.split('status')
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling newbbtstatus with q={q}, g={g}, d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.newbbtstatus(q, g, d, bb_sid, access)
 
@@ -309,6 +414,8 @@ def bot_responses(id, tname, input_text):
             q = command.removesuffix('list')
             if access in ('All','IT','MT','EDU') and '/' not in user_message:
                 return f"To avoid long lists, please specify dept with <code>//D#</code> <i>e.g. {command}//D3</i>, or group with <code>/G#</code> <i>e.g. {command}/G10</i>"
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling bbtlist with q={q}, d={d}, g={g}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.bbtlist(q, d, g, bb_sid, access)
 
@@ -320,6 +427,8 @@ def bot_responses(id, tname, input_text):
             return SQLCodes.bbtlistold(q, d, g, bb_sid, access)
 
         if command != 'bbtbtmstatus' and (command.startswith('btm') or command.startswith('bbt') or command.startswith('gyjnbbt') or command.startswith('prebbt')):
+            if command.endswith(('status', 'status2', 'dept', 'dept2')) and pick_season(bb_sid):
+                return SEASON_PICKER
             if command.endswith('status'):
                 q = command.removesuffix('status')
                 print(f"\nCalling bbtstatus with q={q}, g={g}, d={d}, bb_sid={bb_sid}, access={access}")
@@ -338,7 +447,7 @@ def bot_responses(id, tname, input_text):
                 return SQLCodes.bbtstatus(q, g, d, bb_sid, access, True, True)
 
         if (command.startswith('btm') or command.startswith('bbt') or command.startswith('gyjnbbt')) and command.endswith('active') and not command.endswith('inactive'):
-            q = command.split('active')
+            q = command.removesuffix('active')
             print(f"\nCalling bbtactive with q={q}, g={g}, d={d}, r={r}, access={access}")
             return SQLCodes.bbtactive(q, g, d, r, access)
 
@@ -385,7 +494,8 @@ def bot_responses(id, tname, input_text):
             print(f"\nCalling classes with g={g}, d={d}, access={access}, timerange=week")
             return SQLCodes.classes(g, d, access, 'week')
 
-        if command not in ('edutoday','eduyesterday','edulastweek','eduweek','eduseason','edulastseason') and command.startswith('edu'):
+        if (command not in ('edutoday','eduyesterday','edulastweek','eduweek','eduseason','edulastseason')
+                and not re.fullmatch(r'eduweek\d+', command) and command.startswith('edu')):
             day = command.removeprefix('edu')
             print(f"\nCalling edu with day={day}, g={g}, d={d}, access={access}")
             return SQLCodes.edu(day, g, d, access) if day != 'rev' else SQLCodes.edurev(g, d, access)
@@ -409,6 +519,8 @@ def bot_responses(id, tname, input_text):
             return SQLCodes.bbtmission(bb_sid, d, g, 'tie', ct, access)
 
         if command.startswith('ctmission') or command.startswith('julymission'):
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             variant = 'None'
             if command.startswith('julymission'):
                 variant = 'July'
@@ -440,9 +552,13 @@ def bot_responses(id, tname, input_text):
                 if timerange in ['today','yesterday','week','lastweek','season','lastseason'] or timerange.startswith('week'):
                     wn = 'None' if timerange[4:] == '' else timerange[4:]
                     if task in ['youth','dept','tgw','member']:
+                        if pick_season(fmp_sid, timerange, fmp=True):
+                            return SEASON_PICKER
                         print(f"\nCalling deptfmp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.deptfmp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
                     if task in ['gyjn','oev','iev','edu','sv','mt','cul','cult']:
+                        if pick_season(fmp_sid, timerange, fmp=True):
+                            return SEASON_PICKER
                         print(f"\nCalling taskfmp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.taskfmp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
 
@@ -452,9 +568,13 @@ def bot_responses(id, tname, input_text):
                 if timerange in ['today','yesterday','week','lastweek','season','lastseason'] or timerange.startswith('week'):
                     wn = 'None' if timerange[4:] == '' else timerange[4:]
                     if task in ['youth','dept','tgw','member']:
+                        if pick_season(fmp_sid, timerange, fmp=True):
+                            return SEASON_PICKER
                         print(f"\nCalling deptpp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
-                        return SQLCodes.deptpp(task, timerange, d, fmp_sid, fmp_ss, ct, access)
+                        return SQLCodes.deptpp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
                     if task in ['gyjn','oev','iev','edu','sv','mt','cul','cult']:
+                        if pick_season(fmp_sid, timerange, fmp=True):
+                            return SEASON_PICKER
                         print(f"\nCalling taskpp with task={task}, timerange={timerange}, d={d}, fmp_sid={fmp_sid}, fmp_ss={fmp_ss}, ct={ct}, access={access}")
                         return SQLCodes.taskpp(task, timerange, d, fmp_sid, fmp_ss, ct, access, wn)
 
@@ -465,9 +585,13 @@ def bot_responses(id, tname, input_text):
             print(f"\nCalling oldbbactive with d={d}")
             return SQLCodes.oldbbactive(d)
         if command == 'deptbbactive':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling deptbbactive with d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.deptbbactive(d, bb_sid, access)
         if command == 'deptbbinactive':
+            if pick_season(bb_sid):
+                return SEASON_PICKER
             print(f"\nCalling deptbbinactive with d={d}, bb_sid={bb_sid}, access={access}")
             return SQLCodes.deptbbinactive(d, bb_sid, access)
 
